@@ -103,6 +103,10 @@ body {
   padding: 0;
 }
 
+.dock-col.emptyCreate {
+  padding: 0;
+}
+
 .dock-list {
   position: relative;
   display: flex;
@@ -236,7 +240,8 @@ body {
   margin: 0 auto;
 }
 
-.dock-actions.compact {
+.dock-actions.compact,
+.dock-actions.emptyCreate {
   margin: 0;
 }
 
@@ -309,7 +314,7 @@ body {
    ========================================================================= */
 .noty-sheet {
   position: absolute;
-  right: 46px;
+  right: 26px;
   top: var(--card-top, 8px);
   width: 380px;
   height: 250px;

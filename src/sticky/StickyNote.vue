@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick, type StyleValue } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, type StyleValue } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import type { Todo } from '../types';
@@ -12,14 +12,12 @@ import {
   type DockAnchor,
   type DockRectP,
   type DockState,
-  GEOMETRY_FRAME_MS,
   MAX_VISIBLE_TABS,
-  SNAP_MS,
   TAB_H,
   TAB_OVERLAP,
 } from './geometry';
 
-const { initTheme, applyExternalTheme } = useTheme();
+const { initTheme, applyExternalTheme, primaryColor, themeColors } = useTheme();
 
 // ---------------------------------------------------------------------------
 // Data
@@ -27,6 +25,7 @@ const { initTheme, applyExternalTheme } = useTheme();
 const todos = ref<Todo[]>([]);
 const now = ref(new Date());
 const loading = ref(true);
+const sheetVisible = ref(false);
 
 // ---------------------------------------------------------------------------
 // Dock state machine + geometry
@@ -34,22 +33,32 @@ const loading = ref(true);
 const state = ref<DockState>('idle');
 const anchor = ref<DockAnchor | null>(null);
 const activeId = ref<string | null>(null);
+const themePaperColor = computed(() => getPaperTheme(primaryColor.value).id);
+const availableNoteColors = computed(() => {
+  const supportedColors = new Set(themeColors.map((color) => color.toLowerCase()));
+  return NOTY_PALETTE.filter((color) => supportedColors.has(color.chip.toLowerCase()));
+});
 
 // Editing fields for open/create note
 const editTitle = ref('');
 const editDescription = ref('');
-const editColor = ref('pink');
+const editColor = ref(themePaperColor.value);
+const editColorTouched = ref(false);
 const saveStatusText = ref('Saved · just now');
+
+watch(themePaperColor, (color) => {
+  if (state.value === 'create' && !editColorTouched.value) editColor.value = color;
+});
 
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const descTextareaRef = ref<HTMLTextAreaElement | null>(null);
 
 const OPEN_IDLE_MS = 60000;
+const SHEET_LEAVE_MS = 180;
 
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let saveDebounceTimer: ReturnType<typeof setTimeout> | undefined;
-let raf = 0;
-let currentRect: DockRectP | null = null;
+let sheetSequence = 0;
 let unlistenTodos: (() => void) | undefined;
 
 const allToday = computed(() =>
@@ -79,18 +88,19 @@ const active = computed(
   () => rows.value.find((t) => t.id === activeId.value) ?? null
 );
 
+const activeColorId = computed(
+  () => active.value?.color || active.value?.category || themePaperColor.value
+);
+
 const currentTheme = computed<PaperTheme>(() => {
   if (state.value === 'create') {
     return getPaperTheme(editColor.value);
   }
-  if (active.value) {
-    return getPaperTheme(active.value.color || active.value.category || 'pink');
-  }
-  return NOTY_PALETTE[1]; // Pink
+  return getPaperTheme(activeColorId.value);
 });
 
 function getRowTheme(t: Todo): PaperTheme {
-  return getPaperTheme(t.color || t.category || 'pink');
+  return getPaperTheme(t.color || t.category || themePaperColor.value);
 }
 
 function paperStyle(theme: PaperTheme): StyleValue {
@@ -103,14 +113,17 @@ function paperStyle(theme: PaperTheme): StyleValue {
 // ---------------------------------------------------------------------------
 // Geometry
 // ---------------------------------------------------------------------------
-function applyRect(r: DockRectP) {
-  currentRect = r;
-  invoke('apply_dock_geometry', {
-    x: r.xP,
-    y: r.yP,
-    width: r.wP,
-    height: r.hP,
-  }).catch(() => {});
+async function applyRect(r: DockRectP): Promise<void> {
+  try {
+    await invoke('apply_dock_geometry', {
+      x: r.xP,
+      y: r.yP,
+      width: r.wP,
+      height: r.hP,
+    });
+  } catch (e) {
+    console.error('apply_dock_geometry failed:', e);
+  }
 }
 
 async function refreshAnchor(): Promise<DockAnchor> {
@@ -125,39 +138,6 @@ async function refreshAnchor(): Promise<DockAnchor> {
   }
 }
 
-function tweenTo(target: DockRectP): Promise<void> {
-  return new Promise((resolve) => {
-    if (raf) cancelAnimationFrame(raf);
-    const from =
-      currentRect ?? dockLayout(anchor.value!, state.value, rows.value.length, activeIndex.value);
-    const t0 = performance.now();
-    let lastAppliedAt = Number.NEGATIVE_INFINITY;
-    let lastGeometry = '';
-    const step = (ts: number) => {
-      const k = Math.min(1, (ts - t0) / SNAP_MS);
-      const isFinal = k >= 1;
-
-      if (isFinal || ts - lastAppliedAt >= GEOMETRY_FRAME_MS) {
-        const e = 1 - Math.pow(1 - k, 4);
-        const wP = Math.round(from.wP + (target.wP - from.wP) * e);
-        const hP = Math.round(from.hP + (target.hP - from.hP) * e);
-        const yP = Math.round(from.yP + (target.yP - from.yP) * e);
-        const xP = target.rightPhys - wP;
-        const geometry = `${xP}:${yP}:${wP}:${hP}`;
-        if (isFinal || geometry !== lastGeometry) {
-          applyRect({ xP, yP, wP, hP, rightPhys: target.rightPhys });
-          lastGeometry = geometry;
-          lastAppliedAt = ts;
-        }
-      }
-
-      if (!isFinal) raf = requestAnimationFrame(step);
-      else resolve();
-    };
-    raf = requestAnimationFrame(step);
-  });
-}
-
 async function goState(next: DockState, pickId?: string | null) {
   const prevId = activeId.value;
   if (pickId !== undefined) {
@@ -165,7 +145,7 @@ async function goState(next: DockState, pickId?: string | null) {
     if (active.value) {
       editTitle.value = active.value.title || '';
       editDescription.value = active.value.description || '';
-      editColor.value = active.value.color || active.value.category || 'pink';
+      editColor.value = active.value.color || active.value.category || themePaperColor.value;
       saveStatusText.value = 'Saved · just now';
     }
   }
@@ -173,7 +153,8 @@ async function goState(next: DockState, pickId?: string | null) {
   if (next === 'create') {
     editTitle.value = '';
     editDescription.value = '';
-    editColor.value = 'pink';
+    editColor.value = themePaperColor.value;
+    editColorTouched.value = false;
     saveStatusText.value = 'New Note';
   }
 
@@ -186,26 +167,48 @@ async function goState(next: DockState, pickId?: string | null) {
 
   const a = anchor.value ?? (await refreshAnchor());
   const rect = dockLayout(a, next, rows.value.length, activeIndex.value);
-  const isDockModeToggle = next === 'collapsed' || prev === 'collapsed';
 
   state.value = next;
-
-  if (isDockModeToggle) {
-    applyRect(rect);
-  } else {
-    await tweenTo(rect);
-  }
+  await applyRect(rect);
 }
 
 function transition(next: DockState, pickId?: string | null) {
   void goState(next, pickId);
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function openSheet(next: 'open' | 'create', pickId?: string | null) {
+  const sequence = ++sheetSequence;
+  sheetVisible.value = false;
+  await nextTick();
+  await goState(next, pickId);
+
+  if (sequence !== sheetSequence) return;
+  sheetVisible.value = true;
+
+  if (next === 'create') {
+    await nextTick();
+    titleInputRef.value?.focus();
+  }
+}
+
+async function closeSheet() {
+  const sequence = ++sheetSequence;
+  sheetVisible.value = false;
+  await wait(SHEET_LEAVE_MS);
+
+  if (sequence !== sheetSequence) return;
+  await goState('idle');
+}
+
 // Sizes the OS window so it shows only the always-on color dock column (idle pose).
 async function snapIdle() {
   const a = await refreshAnchor();
   const rect = dockLayout(a, 'idle', rows.value.length);
-  applyRect(rect);
+  await applyRect(rect);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +220,7 @@ function armCollapse() {
   // Nothing visible to collapse from idle — the color column is permanent.
   if (state.value === 'idle') return;
   idleTimer = setTimeout(() => {
-    if (state.value !== 'idle') transition('idle');
+    if (state.value !== 'idle') void closeSheet();
   }, OPEN_IDLE_MS);
 }
 
@@ -241,7 +244,11 @@ function handlePointerLeave() {
 }
 
 function openTask(t: Todo) {
-  transition('open', t.id);
+  if (state.value === 'open') {
+    void goState('open', t.id);
+    return;
+  }
+  void openSheet('open', t.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +256,7 @@ function openTask(t: Todo) {
 // ---------------------------------------------------------------------------
 function selectColor(colorId: string) {
   editColor.value = colorId;
+  editColorTouched.value = true;
   if (state.value === 'open' && active.value) {
     active.value.color = colorId;
     triggerAutoSave();
@@ -270,15 +278,24 @@ function triggerAutoSave() {
   }, 350);
 }
 
-function startCreate() {
-  transition('create');
-  nextTick(() => {
+async function startCreate() {
+  if (state.value === 'create') {
     titleInputRef.value?.focus();
-  });
+    return;
+  }
+
+  if (state.value === 'open') {
+    await goState('create');
+    await nextTick();
+    titleInputRef.value?.focus();
+    return;
+  }
+
+  await openSheet('create');
 }
 
 function cancelCreate() {
-  transition('idle');
+  void closeSheet();
 }
 
 async function saveNewNote() {
@@ -322,11 +339,16 @@ async function toggleDone(t: Todo, event?: Event) {
 }
 
 async function deleteTask(t: Todo) {
+  const sequence = ++sheetSequence;
+  sheetVisible.value = false;
+  await wait(SHEET_LEAVE_MS);
+  if (sequence !== sheetSequence) return;
+
   todos.value = todos.value.filter((item) => item.id !== t.id);
   await saveTodos();
   emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
   activeId.value = null;
-  transition('idle');
+  await goState('idle');
 }
 
 function openInApp(taskId?: string) {
@@ -345,7 +367,7 @@ function expandDock() {
 function handleGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (state.value === 'create' || state.value === 'open') {
-      transition('idle');
+      void closeSheet();
     }
   }
 }
@@ -436,7 +458,6 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown);
   if (idleTimer) clearTimeout(idleTimer);
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
-  if (raf) cancelAnimationFrame(raf);
   if (unlistenTodos) unlistenTodos();
   if (unlistenTheme) unlistenTheme();
   if (unlistenCollapse) unlistenCollapse();
@@ -451,7 +472,7 @@ onUnmounted(() => {
     @pointermove="handlePointerMove"
     @pointerleave="handlePointerLeave"
   >
-    <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0 }">
+    <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0, emptyCreate: state === 'create' && visibleRows.length === 0 }">
       <div v-if="state !== 'collapsed'" class="dock-list">
         <button
           v-for="t in visibleRows"
@@ -477,7 +498,7 @@ onUnmounted(() => {
 
       <div
         class="dock-actions"
-        :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0 }"
+        :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0, emptyCreate: state === 'create' && visibleRows.length === 0 }"
         role="group"
         aria-label="便签操作"
       >
@@ -526,7 +547,7 @@ onUnmounted(() => {
     <!-- Note paper sheet: smoothly slides out and unfolds to the left of the dock column -->
     <Transition name="noty-fade-slide">
       <section
-        v-if="state === 'open' && active"
+        v-if="sheetVisible && state === 'open' && active"
         key="open"
         class="noty-sheet open"
         :style="{ '--card-top': `${cardTopPx}px` }"
@@ -569,16 +590,16 @@ onUnmounted(() => {
             <div class="noty-bottom-bar">
               <div class="noty-color-chips">
                 <button
-                  v-for="color in NOTY_PALETTE"
+                  v-for="color in availableNoteColors"
                   :key="color.id"
                   class="color-dot"
-                  :class="{ active: (active.color || active.category || 'pink') === color.id }"
+                  :class="{ active: activeColorId === color.id }"
                   :style="{ backgroundColor: color.chip }"
                   :title="color.name"
                   @click="selectColor(color.id)"
                 >
                   <svg
-                    v-if="(active.color || active.category || 'pink') === color.id"
+                    v-if="activeColorId === color.id"
                     width="9" height="9" viewBox="0 0 24 24" fill="none"
                     stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"
                   >
@@ -594,7 +615,7 @@ onUnmounted(() => {
                 <button class="pill-btn pill-delete" @click="deleteTask(active)">
                   Delete
                 </button>
-                <button class="pill-btn" @click="transition('idle')">
+                <button class="pill-btn" @click="closeSheet">
                   Close
                 </button>
               </div>
@@ -604,7 +625,7 @@ onUnmounted(() => {
       </section>
 
       <section
-        v-else-if="state === 'create'"
+        v-else-if="sheetVisible && state === 'create'"
         key="create"
         class="noty-sheet create"
         :style="{ '--card-top': `${cardTopPx}px` }"
@@ -638,13 +659,13 @@ onUnmounted(() => {
             <div class="noty-bottom-bar">
               <div class="noty-color-chips">
                 <button
-                  v-for="color in NOTY_PALETTE"
+                  v-for="color in availableNoteColors"
                   :key="color.id"
                   class="color-dot"
                   :class="{ active: editColor === color.id }"
                   :style="{ backgroundColor: color.chip }"
                   :title="color.name"
-                  @click="editColor = color.id"
+                  @click="selectColor(color.id)"
                 >
                   <svg
                     v-if="editColor === color.id"

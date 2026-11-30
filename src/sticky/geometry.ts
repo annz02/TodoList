@@ -8,8 +8,8 @@ export const COLLAPSED_W = 18;
 export const COLLAPSED_H = 68;
 /** Logical width of the always-visible bookmark tab column in idle. */
 export const DOCK_COL_W = 46;
-/** Logical reserved width of the note sheet next to the tab column in open/create. */
-export const NOTE_W = 380;
+/** Logical window width budget left of the 26px right-side action area in open/create. */
+export const NOTE_W = 360;
 /** Fixed logical height of the open/create note sheet (strictly 250px). */
 export const NOTE_PAD_H = 250;
 /** Height of a single bookmark note tab. */
@@ -24,10 +24,6 @@ export const PLUS_ZONE_H = 72;
 export const DOCK_PAD_V = 16;
 /** Maximum visible tabs shown in the idle dock strip. */
 export const MAX_VISIBLE_TABS = 5;
-/** Duration (ms) of the JS rAF tween that reshapes the OS window. */
-export const SNAP_MS = 180;
-/** Minimum interval (ms) between native window geometry updates (~60 Hz). */
-export const GEOMETRY_FRAME_MS = 16;
 
 export interface DockAnchor {
   x: number;
@@ -85,6 +81,7 @@ export function dockLayout(anchor: DockAnchor, state: DockState, nRows: number, 
 
   // Empty idle reuses the collapsed handle geometry so expanding only swaps controls.
   const compactIdle = state === 'idle' && nRows === 0;
+  const compactCreate = state === 'create' && nRows === 0;
 
   // Logical width by state: collapsed and empty idle need only the 18px edge handle;
   // non-empty idle keeps the color column, while open/create add the note sheet.
@@ -104,7 +101,7 @@ export function dockLayout(anchor: DockAnchor, state: DockState, nRows: number, 
   const cyLog = loY + loH / 2;
   const idleHP = Math.max(1, Math.round(idleHLog * s));
   const yP =
-    state === 'collapsed' || compactIdle
+    state === 'collapsed' || compactIdle || compactCreate
       ? Math.max(Math.round(loY * s), Math.round(cyLog * s - Math.round(COLLAPSED_H * s) / 2))
       : Math.max(Math.round(loY * s), Math.round(cyLog * s - idleHP / 2));
   const hP = Math.max(1, Math.round(hLog * s));
