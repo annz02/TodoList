@@ -5,27 +5,27 @@ import { emit, listen } from '@tauri-apps/api/event';
 import type { Todo } from '../types';
 import { toYYYYMMDD, isTodayTask } from '../utils/date';
 import { getPaperTheme, NOTY_PALETTE, type PaperTheme } from '../utils/categoryColor';
-import { EVENTS, type TodosChangedPayload } from '../events';
+import { EVENTS, type ThemeChangedPayload, type TodosChangedPayload } from '../events';
 import { useTheme } from '../composables/useTheme';
 import {
   dockLayout,
   type DockAnchor,
   type DockRectP,
   type DockState,
+  GEOMETRY_FRAME_MS,
   MAX_VISIBLE_TABS,
   SNAP_MS,
   TAB_H,
   TAB_OVERLAP,
 } from './geometry';
 
-const { initTheme } = useTheme();
+const { initTheme, applyExternalTheme } = useTheme();
 
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------
 const todos = ref<Todo[]>([]);
 const now = ref(new Date());
-const isDark = ref(false);
 const loading = ref(true);
 
 // ---------------------------------------------------------------------------
@@ -131,15 +131,27 @@ function tweenTo(target: DockRectP): Promise<void> {
     const from =
       currentRect ?? dockLayout(anchor.value!, state.value, rows.value.length, activeIndex.value);
     const t0 = performance.now();
+    let lastAppliedAt = Number.NEGATIVE_INFINITY;
+    let lastGeometry = '';
     const step = (ts: number) => {
       const k = Math.min(1, (ts - t0) / SNAP_MS);
-      const e = 1 - Math.pow(1 - k, 4);
-      const wP = Math.round(from.wP + (target.wP - from.wP) * e);
-      const hP = Math.round(from.hP + (target.hP - from.hP) * e);
-      const yP = Math.round(from.yP + (target.yP - from.yP) * e);
-      const xP = target.rightPhys - wP;
-      applyRect({ xP, yP, wP, hP, rightPhys: target.rightPhys });
-      if (k < 1) raf = requestAnimationFrame(step);
+      const isFinal = k >= 1;
+
+      if (isFinal || ts - lastAppliedAt >= GEOMETRY_FRAME_MS) {
+        const e = 1 - Math.pow(1 - k, 4);
+        const wP = Math.round(from.wP + (target.wP - from.wP) * e);
+        const hP = Math.round(from.hP + (target.hP - from.hP) * e);
+        const yP = Math.round(from.yP + (target.yP - from.yP) * e);
+        const xP = target.rightPhys - wP;
+        const geometry = `${xP}:${yP}:${wP}:${hP}`;
+        if (isFinal || geometry !== lastGeometry) {
+          applyRect({ xP, yP, wP, hP, rightPhys: target.rightPhys });
+          lastGeometry = geometry;
+          lastAppliedAt = ts;
+        }
+      }
+
+      if (!isFinal) raf = requestAnimationFrame(step);
       else resolve();
     };
     raf = requestAnimationFrame(step);
@@ -169,11 +181,18 @@ async function goState(next: DockState, pickId?: string | null) {
   if (next === 'open' && !active.value) return;
 
   const prev = state.value;
+  const shouldUpdate = prev !== next || (next === 'open' && prevId !== activeId.value);
+  if (!shouldUpdate) return;
+
+  const a = anchor.value ?? (await refreshAnchor());
+  const rect = dockLayout(a, next, rows.value.length, activeIndex.value);
+  const isDockModeToggle = next === 'collapsed' || prev === 'collapsed';
+
   state.value = next;
 
-  if (prev !== next || (next === 'open' && prevId !== activeId.value)) {
-    const a = await refreshAnchor();
-    const rect = dockLayout(a, next, rows.value.length, activeIndex.value);
+  if (isDockModeToggle) {
+    applyRect(rect);
+  } else {
     await tweenTo(rect);
   }
 }
@@ -365,14 +384,14 @@ const loadFromDisk = async (first = false) => {
   }
 };
 
-let unlistenToggle: (() => void) | undefined;
+let unlistenTheme: (() => void) | undefined;
+let unlistenCollapse: (() => void) | undefined;
 
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
 onMounted(async () => {
-  initTheme();
-  isDark.value = document.documentElement.classList.contains('dark');
+  await initTheme();
   window.addEventListener('keydown', handleGlobalKeydown);
 
   await loadFromDisk(true);
@@ -391,15 +410,25 @@ onMounted(async () => {
   }
 
   try {
-    unlistenToggle = await listen('toggle-sticky-state', () => {
-      if (state.value === 'collapsed') {
-        expandDock();
-      } else {
-        collapseDock();
+    unlistenTheme = await listen<ThemeChangedPayload>(EVENTS.themeChanged, (ev) => {
+      if (ev.payload) applyExternalTheme(ev.payload);
+    });
+  } catch (e) {
+    console.warn('Failed to listen theme-changed:', e);
+  }
+
+  try {
+    unlistenCollapse = await listen(EVENTS.collapseSticky, async () => {
+      if (state.value === 'collapsed') return;
+
+      try {
+        await goState('collapsed');
+      } catch (e) {
+        console.error('Failed to reset collapsed sticky state:', e);
       }
     });
   } catch (e) {
-    console.warn('Failed to listen toggle-sticky-state:', e);
+    console.warn('Failed to listen collapse-sticky-state:', e);
   }
 });
 
@@ -409,7 +438,8 @@ onUnmounted(() => {
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   if (raf) cancelAnimationFrame(raf);
   if (unlistenTodos) unlistenTodos();
-  if (unlistenToggle) unlistenToggle();
+  if (unlistenTheme) unlistenTheme();
+  if (unlistenCollapse) unlistenCollapse();
 });
 </script>
 
@@ -421,21 +451,8 @@ onUnmounted(() => {
     @pointermove="handlePointerMove"
     @pointerleave="handlePointerLeave"
   >
-    <!-- Collapsed edge handle: stays visible on the right screen edge when collapsed -->
-    <div
-      v-if="state === 'collapsed'"
-      class="dock-collapsed-tab"
-      title="展开便签栏"
-      @click="expandDock"
-    >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="15 18 9 12 15 6"></polyline>
-      </svg>
-    </div>
-
-    <!-- Always-on bookmark tab column pinned to the far-right edge -->
-    <aside v-else class="dock-col">
-      <div class="dock-list">
+    <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0 }">
+      <div v-if="state !== 'collapsed'" class="dock-list">
         <button
           v-for="t in visibleRows"
           :key="t.id"
@@ -458,30 +475,51 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="dock-actions">
-        <!-- Solid circular new-note button -->
+      <div
+        class="dock-actions"
+        :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0 }"
+        role="group"
+        aria-label="便签操作"
+      >
         <button
-          class="dock-new-btn"
-          :class="{ active: state === 'create' }"
-          title="新建便笺"
-          @click="startCreate"
+          v-if="state === 'collapsed'"
+          class="dock-expand-btn"
+          aria-label="展开便签栏"
+          title="展开便签栏"
+          @click="expandDock"
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
           </svg>
         </button>
 
-        <!-- Refined collapse button -->
-        <button
-          class="dock-collapse-btn"
-          title="收起便签栏 (保留边缘展开条)"
-          @click="collapseDock"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"></polyline>
-          </svg>
-        </button>
+        <template v-else>
+          <!-- New-note action -->
+          <button
+            class="dock-new-btn"
+            :class="{ active: state === 'create' }"
+            aria-label="新建便笺"
+            title="新建便笺"
+            @click="startCreate"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+
+          <!-- Collapse action -->
+          <button
+            class="dock-collapse-btn"
+            aria-label="收起便签栏"
+            title="收起便签栏 (保留边缘展开条)"
+            @click="collapseDock"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </template>
       </div>
     </aside>
 

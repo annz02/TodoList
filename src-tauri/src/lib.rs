@@ -72,17 +72,43 @@ fn get_dock_anchor(window: tauri::Window) -> Result<DockAnchor, String> {
     })
 }
 
-/// Atomically reposition+resize the window to a physical rect in one Go so the
-/// right edge stays pinned without flicker between separate size/position calls.
+/// Reposition and resize the window as one physical geometry update so the
+/// right edge stays pinned without an intermediate size/position frame.
 #[tauri::command]
 fn apply_dock_geometry(window: tauri::Window, x: i32, y: i32, width: u32, height: u32) -> Result<(), String> {
-    window
-        .set_size(tauri::PhysicalSize::new(width, height))
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        };
+
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            )
+        }
         .map_err(|e| e.to_string())?;
-    window
-        .set_position(tauri::PhysicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 /// Physical REST pose: a tall, very narrow strip flush to the work-area's right
@@ -98,38 +124,36 @@ fn rest_dock_geometry(anchor: &DockAnchor, rest_w_px: u32) -> (i32, i32, u32, u3
     (x, y, rest_w_px, h)
 }
 
+fn apply_sticky_visibility(app: &tauri::AppHandle, visible: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("sticky")
+        .ok_or_else(|| "sticky window not found".to_string())?;
+
+    if visible {
+        window.show().map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
+    } else {
+        window.hide().map_err(|e| e.to_string())?;
+        // Keep the hidden webview in its compact pose so every show starts collapsed.
+        let _ = app.emit("collapse-sticky-state", ());
+    }
+
+    let _ = app.emit("sticky-visibility-changed", visible);
+    Ok(visible)
+}
+
 #[tauri::command]
 fn toggle_sticky_window(app: tauri::AppHandle) -> Result<bool, String> {
-    if let Some(w) = app.get_webview_window("sticky") {
-        let is_vis = w.is_visible().unwrap_or(false);
-        let next_vis = !is_vis;
-        if next_vis {
-            let _ = w.show();
-            let _ = w.set_focus();
-        } else {
-            let _ = w.hide();
-        }
-        let _ = app.emit("sticky-visibility-changed", next_vis);
-        Ok(next_vis)
-    } else {
-        Err("sticky window not found".into())
-    }
+    let window = app
+        .get_webview_window("sticky")
+        .ok_or_else(|| "sticky window not found".to_string())?;
+    let next_vis = !window.is_visible().unwrap_or(false);
+    apply_sticky_visibility(&app, next_vis)
 }
 
 #[tauri::command]
 fn set_sticky_visible(app: tauri::AppHandle, visible: bool) -> Result<bool, String> {
-    if let Some(w) = app.get_webview_window("sticky") {
-        if visible {
-            let _ = w.show();
-            let _ = w.set_focus();
-        } else {
-            let _ = w.hide();
-        }
-        let _ = app.emit("sticky-visibility-changed", visible);
-        Ok(visible)
-    } else {
-        Err("sticky window not found".into())
-    }
+    apply_sticky_visibility(&app, visible)
 }
 
 #[tauri::command]
@@ -458,15 +482,8 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id.as_ref() {
           "toggle" => {
             if let Some(w) = app.get_webview_window("sticky") {
-              let is_vis = w.is_visible().unwrap_or(false);
-              let next_vis = !is_vis;
-              if next_vis {
-                let _ = w.show();
-                let _ = w.set_focus();
-              } else {
-                let _ = w.hide();
-              }
-              let _ = app.emit("sticky-visibility-changed", next_vis);
+              let next_vis = !w.is_visible().unwrap_or(false);
+              let _ = apply_sticky_visibility(app, next_vis);
             }
           }
           "quit" => app.exit(0),
@@ -480,15 +497,8 @@ pub fn run() {
           } = event
           {
             if let Some(w) = tray.app_handle().get_webview_window("sticky") {
-              let is_vis = w.is_visible().unwrap_or(false);
-              let next_vis = !is_vis;
-              if next_vis {
-                let _ = w.show();
-                let _ = w.set_focus();
-              } else {
-                let _ = w.hide();
-              }
-              let _ = tray.app_handle().emit("sticky-visibility-changed", next_vis);
+              let next_vis = !w.is_visible().unwrap_or(false);
+              let _ = apply_sticky_visibility(tray.app_handle(), next_vis);
             }
           }
         })

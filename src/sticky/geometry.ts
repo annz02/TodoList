@@ -25,7 +25,9 @@ export const DOCK_PAD_V = 16;
 /** Maximum visible tabs shown in the idle dock strip. */
 export const MAX_VISIBLE_TABS = 5;
 /** Duration (ms) of the JS rAF tween that reshapes the OS window. */
-export const SNAP_MS = 260;
+export const SNAP_MS = 180;
+/** Minimum interval (ms) between native window geometry updates (~60 Hz). */
+export const GEOMETRY_FRAME_MS = 16;
 
 export interface DockAnchor {
   x: number;
@@ -54,14 +56,13 @@ export function dockHeightFor(state: DockState, nRows: number, workAreaLogicalH:
   }
   const maxBody = workAreaLogicalH - 2 * 8;
   const visible = Math.min(nRows, MAX_VISIBLE_TABS);
-  const stackH =
+  const tabsH =
     visible === 0
-      ? 64
-      : DOCK_PAD_V +
-        TAB_H +
+      ? 0
+      : TAB_H +
         Math.max(0, visible - 1) * (TAB_H - TAB_OVERLAP) +
-        (nRows > MAX_VISIBLE_TABS ? OVERFLOW_BADGE_H + 4 : 0) +
-        PLUS_ZONE_H;
+        (nRows > MAX_VISIBLE_TABS ? OVERFLOW_BADGE_H + 4 : 0);
+  const stackH = DOCK_PAD_V + tabsH + PLUS_ZONE_H;
 
   // In open / create state: window height encloses both the note sheet (aligned to active tab top)
   // and the tab stack (stackH) so that neither the right column nor the note card is ever clipped.
@@ -82,17 +83,20 @@ export function dockLayout(anchor: DockAnchor, state: DockState, nRows: number, 
   const loW = anchor.width / s;
   const loH = anchor.height / s;
 
-  // Logical width by state: collapsed keeps just the 18px edge handle, idle keeps color column; open/create add a sheet
-  // for the note card on the left of that column.
+  // Empty idle reuses the collapsed handle geometry so expanding only swaps controls.
+  const compactIdle = state === 'idle' && nRows === 0;
+
+  // Logical width by state: collapsed and empty idle need only the 18px edge handle;
+  // non-empty idle keeps the color column, while open/create add the note sheet.
   const wLog =
-    state === 'collapsed'
+    state === 'collapsed' || compactIdle
       ? COLLAPSED_W
       : state === 'idle'
       ? DOCK_COL_W
       : Math.min(DOCK_COL_W + NOTE_W, loW);
 
   // Logical height by state.
-  const hLog = dockHeightFor(state, nRows, loH, activeIdx);
+  const hLog = compactIdle ? COLLAPSED_H : dockHeightFor(state, nRows, loH, activeIdx);
 
   // Pin the window top yP to the idle rest pose top position so the window
   // and the right tabs column NEVER jump or move vertically when opening.
@@ -100,7 +104,7 @@ export function dockLayout(anchor: DockAnchor, state: DockState, nRows: number, 
   const cyLog = loY + loH / 2;
   const idleHP = Math.max(1, Math.round(idleHLog * s));
   const yP =
-    state === 'collapsed'
+    state === 'collapsed' || compactIdle
       ? Math.max(Math.round(loY * s), Math.round(cyLog * s - Math.round(COLLAPSED_H * s) / 2))
       : Math.max(Math.round(loY * s), Math.round(cyLog * s - idleHP / 2));
   const hP = Math.max(1, Math.round(hLog * s));

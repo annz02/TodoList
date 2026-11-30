@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, emit } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import { EVENTS } from '../events';
 
 defineProps<{
@@ -22,12 +22,10 @@ const closeWindow = () => getCurrentWindow().close();
 
 const toggleSticky = async () => {
   try {
-    const isVis = await invoke<boolean>('get_sticky_visible');
-    if (!isVis) {
-      await invoke('set_sticky_visible', { visible: true });
-      isStickyVisible.value = true;
-    }
-    await emit('toggle-sticky-state');
+    const nextVisible = !isStickyVisible.value;
+    isStickyVisible.value = await invoke<boolean>('set_sticky_visible', {
+      visible: nextVisible,
+    });
   } catch (e) {
     console.warn('Failed to toggle sticky window:', e);
   }
@@ -243,20 +241,20 @@ onUnmounted(() => {
 }
 
 .sticky-toggle-btn:hover {
-  background-color: var(--bg-sticky-btn-hover, rgba(0, 0, 0, 0.07));
-  color: #0f172a;
-  border-color: rgba(0, 0, 0, 0.18);
+  background-color: color-mix(in srgb, var(--primary-color, #10b981) 7%, transparent);
+  color: color-mix(in srgb, var(--primary-color, #10b981) 76%, #0f172a);
+  border-color: color-mix(in srgb, var(--primary-color, #10b981) 24%, transparent);
 }
 
 .sticky-toggle-btn.active {
-  background-color: rgba(16, 185, 129, 0.09);
-  color: #059669;
-  border-color: rgba(16, 185, 129, 0.32);
+  background-color: color-mix(in srgb, var(--primary-color, #10b981) 10%, transparent);
+  color: color-mix(in srgb, var(--primary-color, #10b981) 74%, #0f172a);
+  border-color: color-mix(in srgb, var(--primary-color, #10b981) 34%, transparent);
 }
 
 .sticky-toggle-btn.active:hover {
-  background-color: rgba(16, 185, 129, 0.16);
-  border-color: rgba(16, 185, 129, 0.45);
+  background-color: color-mix(in srgb, var(--primary-color, #10b981) 17%, transparent);
+  border-color: color-mix(in srgb, var(--primary-color, #10b981) 48%, transparent);
 }
 
 .sticky-btn-text {
@@ -273,8 +271,8 @@ onUnmounted(() => {
 }
 
 .sticky-dot.on {
-  background-color: #10b981;
-  box-shadow: 0 0 5px rgba(16, 185, 129, 0.55);
+  background-color: var(--primary-color, #10b981);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--primary-color, #10b981) 55%, transparent);
 }
 
 :global(.dark) .sticky-toggle-btn {
@@ -285,12 +283,12 @@ onUnmounted(() => {
 }
 
 :global(.dark) .sticky-toggle-btn:hover {
-  color: #f1f5f9;
+  color: color-mix(in srgb, var(--primary-color, #10b981) 72%, #ffffff);
 }
 
 :global(.dark) .sticky-toggle-btn.active {
-  background-color: rgba(16, 185, 129, 0.16);
-  color: #34d399;
-  border-color: rgba(16, 185, 129, 0.4);
+  background-color: color-mix(in srgb, var(--primary-color, #10b981) 18%, transparent);
+  color: color-mix(in srgb, var(--primary-color, #10b981) 72%, #ffffff);
+  border-color: color-mix(in srgb, var(--primary-color, #10b981) 42%, transparent);
 }
 </style>

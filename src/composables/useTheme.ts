@@ -1,5 +1,7 @@
 import { ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
+import { EVENTS, type ThemeChangedPayload } from '../events';
 
 const themeMode = ref(localStorage.getItem('themeMode') || 'dark');
 const primaryColor = ref(localStorage.getItem('primaryColor') || '#10b981');
@@ -29,6 +31,26 @@ export function useTheme() {
       document.documentElement.classList.remove('dark');
     }
     document.documentElement.style.setProperty('--primary-color', primaryColor.value);
+  };
+
+  const broadcastTheme = () => {
+    const payload: ThemeChangedPayload = {
+      themeMode: themeMode.value,
+      primaryColor: primaryColor.value,
+      isDark: getIsDark(),
+    };
+    emit(EVENTS.themeChanged, payload).catch((e) => {
+      console.warn('Failed to broadcast theme change:', e);
+    });
+  };
+
+  const applyExternalTheme = (payload: ThemeChangedPayload) => {
+    themeMode.value = payload.themeMode;
+    primaryColor.value = payload.primaryColor;
+    localStorage.setItem('themeMode', payload.themeMode);
+    localStorage.setItem('primaryColor', payload.primaryColor);
+    document.documentElement.classList.toggle('dark', payload.isDark);
+    document.documentElement.style.setProperty('--primary-color', payload.primaryColor);
   };
 
   const saveSettingsToBackend = async () => {
@@ -65,6 +87,7 @@ export function useTheme() {
     themeMode.value = mode;
     localStorage.setItem('themeMode', mode);
     applyTheme();
+    broadcastTheme();
     saveSettingsToBackend();
   };
 
@@ -72,6 +95,7 @@ export function useTheme() {
     primaryColor.value = color;
     localStorage.setItem('primaryColor', color);
     applyTheme();
+    broadcastTheme();
     saveSettingsToBackend();
   };
 
@@ -80,6 +104,7 @@ export function useTheme() {
     primaryColor,
     themeColors,
     applyTheme,
+    applyExternalTheme,
     initTheme,
     setThemeMode,
     setPrimaryColor
