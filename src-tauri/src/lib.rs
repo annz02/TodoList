@@ -124,6 +124,34 @@ fn rest_dock_geometry(anchor: &DockAnchor, rest_w_px: u32) -> (i32, i32, u32, u3
     (x, y, rest_w_px, h)
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let visible = window.is_visible().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+
+    if !visible || minimized {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    } else if focused {
+        let _ = window.hide();
+    } else {
+        let _ = window.set_focus();
+    }
+}
+
 fn apply_sticky_visibility(app: &tauri::AppHandle, visible: bool) -> Result<bool, String> {
     let window = app
         .get_webview_window("sticky")
@@ -390,14 +418,18 @@ pub fn run() {
 
   tauri::Builder::default()
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-      if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-      }
+      show_main_window(app);
     }))
     .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
+    .on_window_event(|window, event| {
+      if window.label() == "main" {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+          api.prevent_close();
+          let _ = window.hide();
+        }
+      }
+    })
     .invoke_handler(tauri::generate_handler![
         save_todos, load_todos, save_settings, load_settings,
         get_dock_anchor, apply_dock_geometry,
@@ -462,11 +494,13 @@ pub fn run() {
         let _ = sticky.set_size(tauri::PhysicalSize::new(w, h));
       }
 
-      // System tray so the always-on-top, skip-taskbar dock stays reachable.
+      // System tray: left click controls the main app; the note dock remains
+      // available from the context menu.
       let menu = Menu::with_items(
         app,
         &[
-          &MenuItem::with_id(app, "toggle", "显示 / 隐藏 便签", true, None::<&str>)?,
+          &MenuItem::with_id(app, "show-main", "显示主界面", true, None::<&str>)?,
+          &MenuItem::with_id(app, "toggle", "显示 / 隐藏便签", true, None::<&str>)?,
           &PredefinedMenuItem::separator(app)?,
           &MenuItem::with_id(app, "quit", "退出 Todolist", true, None::<&str>)?,
         ],
@@ -480,6 +514,7 @@ pub fn run() {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+          "show-main" => show_main_window(app),
           "toggle" => {
             if let Some(w) = app.get_webview_window("sticky") {
               let next_vis = !w.is_visible().unwrap_or(false);
@@ -496,10 +531,7 @@ pub fn run() {
             ..
           } = event
           {
-            if let Some(w) = tray.app_handle().get_webview_window("sticky") {
-              let next_vis = !w.is_visible().unwrap_or(false);
-              let _ = apply_sticky_visibility(tray.app_handle(), next_vis);
-            }
+            toggle_main_window(tray.app_handle());
           }
         })
         .build(app)?;
