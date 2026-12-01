@@ -377,7 +377,7 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 12px 16px 10px 16px;
+  padding: 14px 16px 10px;
   transition: opacity 0.22s ease, transform 0.22s ease;
 }
 
@@ -386,35 +386,27 @@ body {
   transform: translateY(6px);
 }
 
-/* Header */
-.noty-header {
+/* Single editable title row, with save/open utilities kept inline. */
+.noty-title-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
+  align-items: flex-start;
   gap: 10px;
+  min-height: 24px;
 }
 
-.noty-header-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.noty-header-right {
+.noty-title-meta {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  min-height: 22px;
 }
 
 .noty-saved-status {
   font-size: 11px;
-  opacity: 0.72;
+  opacity: 0.62;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .noty-icon-btn {
@@ -443,11 +435,13 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 0;
+  gap: 6px;
+  padding: 0;
 }
 
 .noty-title-input {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   border: none;
   outline: none;

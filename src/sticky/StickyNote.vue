@@ -45,7 +45,7 @@ const editTitle = ref('');
 const editDescription = ref('');
 const editColor = ref(themePaperColor.value);
 const editColorTouched = ref(false);
-const saveStatusText = ref('刚刚保存');
+const saveStatusText = ref('已自动保存');
 
 watch(themePaperColor, (color) => {
   if (state.value === 'create' && !editColorTouched.value) editColor.value = color;
@@ -59,6 +59,7 @@ const SHEET_LEAVE_MS = 180;
 
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let saveDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+let saveStatusResetTimer: ReturnType<typeof setTimeout> | undefined;
 let sheetSequence = 0;
 let unlistenTodos: (() => void) | undefined;
 
@@ -160,7 +161,7 @@ async function goState(next: DockState, pickId?: string | null) {
       editTitle.value = active.value.title || '';
       editDescription.value = active.value.description || '';
       editColor.value = active.value.color || active.value.category || themePaperColor.value;
-      saveStatusText.value = '刚刚保存';
+      setStableSaveStatus();
     }
   }
 
@@ -169,7 +170,7 @@ async function goState(next: DockState, pickId?: string | null) {
     editDescription.value = '';
     editColor.value = themePaperColor.value;
     editColorTouched.value = false;
-    saveStatusText.value = '新便笺';
+    setStableSaveStatus();
   }
 
   if (state.value === next && next !== 'open' && prevId === activeId.value) return;
@@ -284,17 +285,40 @@ function selectColor(colorId: string) {
   }
 }
 
+const SAVED_NOTICE_MS = 2000;
+
+function setStableSaveStatus() {
+  if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
+  saveStatusResetTimer = undefined;
+  saveStatusText.value = '已自动保存';
+}
+
+function showRecentSaveStatus() {
+  if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
+  saveStatusText.value = '刚刚保存';
+  saveStatusResetTimer = setTimeout(() => {
+    saveStatusText.value = '已自动保存';
+    saveStatusResetTimer = undefined;
+  }, SAVED_NOTICE_MS);
+}
+
 function triggerAutoSave() {
+  if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
+  saveStatusResetTimer = undefined;
   saveStatusText.value = '保存中…';
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(async () => {
-    if (state.value === 'open' && active.value) {
-      active.value.title = editTitle.value.trim() || '无标题便笺';
-      active.value.description = editDescription.value;
-      active.value.color = editColor.value;
-      await saveTodos();
-      emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
-      saveStatusText.value = '刚刚保存';
+    const note = active.value;
+    if (state.value !== 'open' || !note) return;
+
+    note.title = editTitle.value.trim() || '无标题便笺';
+    note.description = editDescription.value;
+    note.color = editColor.value;
+    await saveTodos();
+    emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
+
+    if (state.value === 'open' && active.value?.id === note.id) {
+      showRecentSaveStatus();
     }
   }, 350);
 }
@@ -484,6 +508,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown);
   if (idleTimer) clearTimeout(idleTimer);
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
+  if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
   if (unlistenTodos) unlistenTodos();
   if (unlistenTheme) unlistenTheme();
   if (unlistenCollapse) unlistenCollapse();
@@ -583,34 +608,33 @@ onUnmounted(() => {
       >
         <div class="noty-paper-card" :style="paperStyle(currentTheme)">
           <div class="noty-main-area">
-            <!-- Header -->
-            <div class="noty-header">
-              <div class="noty-header-title">{{ active.title }}</div>
-              <div class="noty-header-right">
-                <span class="noty-saved-status">{{ saveStatusText }}</span>
-                <button class="noty-icon-btn" @click="openInApp(active.id)" title="在应用中打开">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                    <polyline points="15 3 21 3 21 9"></polyline>
-                    <line x1="10" y1="14" x2="21" y2="3"></line>
-                  </svg>
-                </button>
-              </div>
-            </div>
-
             <!-- Content -->
             <div class="noty-content">
-              <input
-                v-model="editTitle"
-                type="text"
-                class="noty-title-input"
-                placeholder="便笺标题..."
-                @input="triggerAutoSave"
-              />
+              <div class="noty-title-row">
+                <input
+                  v-model="editTitle"
+                  type="text"
+                  class="noty-title-input"
+                  placeholder="便笺标题..."
+                  aria-label="便笺标题"
+                  @input="triggerAutoSave"
+                />
+                <div class="noty-title-meta">
+                  <span class="noty-saved-status" aria-live="polite">{{ saveStatusText }}</span>
+                  <button class="noty-icon-btn" @click="openInApp(active.id)" title="在应用中打开" aria-label="在应用中打开">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                      <polyline points="15 3 21 3 21 9"></polyline>
+                      <line x1="10" y1="14" x2="21" y2="3"></line>
+                    </svg>
+                  </button>
+                </div>
+              </div>
               <textarea
                 v-model="editDescription"
                 class="noty-body-textarea"
                 placeholder="在此写下内容，支持多行与便笺便条..."
+                aria-label="便笺详情"
                 @input="triggerAutoSave"
               ></textarea>
             </div>
@@ -661,27 +685,24 @@ onUnmounted(() => {
       >
         <div class="noty-paper-card" :style="paperStyle(currentTheme)">
           <div class="noty-main-area">
-            <div class="noty-header">
-              <div class="noty-header-title">新便笺</div>
-              <div class="noty-header-right">
-                <span class="noty-saved-status">新便笺</span>
-              </div>
-            </div>
-
             <div class="noty-content">
-              <input
-                ref="titleInputRef"
-                v-model="editTitle"
-                type="text"
-                class="noty-title-input"
-                placeholder="便笺标题..."
-                @keyup.enter="descTextareaRef?.focus()"
-              />
+              <div class="noty-title-row">
+                <input
+                  ref="titleInputRef"
+                  v-model="editTitle"
+                  type="text"
+                  class="noty-title-input"
+                  placeholder="便笺标题..."
+                  aria-label="便笺标题"
+                  @keyup.enter="descTextareaRef?.focus()"
+                />
+              </div>
               <textarea
                 ref="descTextareaRef"
                 v-model="editDescription"
                 class="noty-body-textarea"
                 placeholder="记录便笺详情..."
+                aria-label="便笺详情"
               ></textarea>
             </div>
 
