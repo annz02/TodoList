@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { formatLocalTimeHHmm, toLocalDateTimeInput } from '../utils/date';
 
 const props = defineProps<{
   modelValue?: string;
@@ -53,16 +54,15 @@ const minutesArray = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, 
 
 // 解析并格式化初始数据
 const parseModelValue = () => {
-  if (props.modelValue && props.modelValue.includes('T')) {
-    const [d, t] = props.modelValue.split('T');
+  const localValue = toLocalDateTimeInput(props.modelValue);
+  if (localValue) {
+    const [d, t] = localValue.split('T');
     selectedDateStr.value = d;
-    selectedTimeStr.value = t.substring(0, 5);
-    const dateObj = new Date(d);
-    if (!isNaN(dateObj.getTime())) {
-      viewYear.value = dateObj.getFullYear();
-      viewMonth.value = dateObj.getMonth();
-      return;
-    }
+    selectedTimeStr.value = t;
+    const dateObj = new Date(localValue);
+    viewYear.value = dateObj.getFullYear();
+    viewMonth.value = dateObj.getMonth();
+    return;
   }
   
   // 默认今天与当前时刻
@@ -79,11 +79,7 @@ const parseModelValue = () => {
 
 const formatDisplay = computed(() => {
   if (!props.modelValue) return '';
-  const parts = props.modelValue.split('T');
-  if (parts.length !== 2) return props.modelValue;
-  
-  const [dStr, tStr] = parts;
-  const d = new Date(dStr);
+  const d = new Date(props.modelValue);
   if (isNaN(d.getTime())) return props.modelValue;
   
   const now = new Date();
@@ -94,7 +90,7 @@ const formatDisplay = computed(() => {
   tomorrow.setDate(tomorrow.getDate() + 1);
   const isTomorrow = d.getDate() === tomorrow.getDate() && d.getMonth() === tomorrow.getMonth() && d.getFullYear() === tomorrow.getFullYear();
   
-  const displayTime = tStr.substring(0, 5);
+  const displayTime = formatLocalTimeHHmm(d);
   if (isToday) return `今天 ${displayTime}`;
   if (isTomorrow) return `明天 ${displayTime}`;
   if (d.getFullYear() === now.getFullYear()) {

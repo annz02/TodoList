@@ -10,6 +10,21 @@ export function toYYYYMMDD(dateValue?: string | Date): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+export function formatLocalTimeHHmm(dateValue: string | Date): string {
+  const d = new Date(dateValue);
+  if (isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function toLocalDateTimeInput(dateValue?: string | Date): string {
+  if (!dateValue) return '';
+  const d = new Date(dateValue);
+  if (isNaN(d.getTime())) return '';
+  return `${toYYYYMMDD(d)}T${formatLocalTimeHHmm(d)}`;
+}
+
 export function isTodayTask(todo: Todo, now: Date): boolean {
   const todayStr = toYYYYMMDD(now);
   const startDateStr = toYYYYMMDD(todo.startTime);

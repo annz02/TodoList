@@ -4,6 +4,7 @@ import type { Todo } from '../types';
 import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
 import { parsePathDisplay, openInEditor, openRemoteLink, copyToClipboard } from '../utils/pathUtils';
+import { formatLocalTimeHHmm } from '../utils/date';
 
 const props = defineProps<{ task: Todo; isSelected?: boolean }>();
 const emit = defineEmits<{
@@ -113,23 +114,10 @@ onUnmounted(() => {
 
 const formatDateTime = (dateStr?: string) => {
   if (!dateStr) return '';
-  let d: Date;
-  let timeStr = '';
-  
-  if (dateStr.includes('T')) {
-    const [dStr, tStr] = dateStr.split('T');
-    d = new Date(dStr);
-    timeStr = tStr ? tStr.substring(0, 5) : '';
-  } else {
-    d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    timeStr = `${hh}:${min}`;
-  }
-
+  const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
 
+  const timeStr = formatLocalTimeHHmm(d);
   const now = new Date();
   const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
 

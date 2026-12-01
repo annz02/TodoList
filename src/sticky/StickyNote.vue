@@ -13,6 +13,7 @@ import {
   type DockRectP,
   type DockState,
   MAX_VISIBLE_TABS,
+  OVERFLOW_TAB_H,
   TAB_H,
   TAB_OVERLAP,
 } from './geometry';
@@ -71,16 +72,29 @@ const rows = computed(() => {
   return list;
 });
 
-const visibleRows = computed(() => rows.value.slice(0, MAX_VISIBLE_TABS));
-const overflowCount = computed(() => Math.max(0, rows.value.length - MAX_VISIBLE_TABS));
+const hasOverflow = computed(() => rows.value.length > MAX_VISIBLE_TABS);
+const visibleTaskRows = computed(() =>
+  rows.value.slice(0, MAX_VISIBLE_TABS - (hasOverflow.value ? 1 : 0))
+);
+const overflowCount = computed(() => rows.value.length - visibleTaskRows.value.length);
+const renderedTabCount = computed(() =>
+  visibleTaskRows.value.length + (overflowCount.value > 0 ? 1 : 0)
+);
+const overflowTargetId = computed(() => rows.value[visibleTaskRows.value.length]?.id);
 
 const activeIndex = computed(() => {
-  if (state.value === 'create') return Math.min(visibleRows.value.length, MAX_VISIBLE_TABS);
-  const idx = visibleRows.value.findIndex((t) => t.id === activeId.value);
+  if (state.value === 'create') return renderedTabCount.value;
+  const idx = visibleTaskRows.value.findIndex((t) => t.id === activeId.value);
   return idx >= 0 ? idx : 0;
 });
 
 const cardTopPx = computed(() => {
+  if (state.value === 'create' && overflowCount.value > 0) {
+    return 8
+      + (MAX_VISIBLE_TABS - 1) * (TAB_H - TAB_OVERLAP)
+      + OVERFLOW_TAB_H
+      - TAB_OVERLAP;
+  }
   return 8 + activeIndex.value * (TAB_H - TAB_OVERLAP);
 });
 
@@ -204,10 +218,11 @@ async function closeSheet() {
   await goState('idle');
 }
 
-// Sizes the OS window so it shows only the always-on color dock column (idle pose).
-async function snapIdle() {
-  const a = await refreshAnchor();
-  const rect = dockLayout(a, 'idle', rows.value.length);
+// Re-applies the current pose after task data changes so the OS window always
+// encloses the rendered tab stack and action capsule.
+async function syncCurrentDockGeometry() {
+  const a = anchor.value ?? (await refreshAnchor());
+  const rect = dockLayout(a, state.value, rows.value.length, activeIndex.value);
   await applyRect(rect);
 }
 
@@ -312,7 +327,6 @@ async function saveNewNote() {
     title,
     description: editDescription.value.trim() || undefined,
     color: editColor.value,
-    category: editColor.value,
     completed: false,
     startTime: d.toISOString(),
     timeText: `${hh}:${min}`,
@@ -385,6 +399,7 @@ const saveTodos = async () => {
 
 const loadFromDisk = async (first = false) => {
   pokeClock();
+  let geometryAlreadyUpdated = false;
   try {
     const data: string = await invoke('load_todos');
     const parsed: Todo[] = JSON.parse(data);
@@ -393,15 +408,20 @@ const loadFromDisk = async (first = false) => {
     if (activeId.value && !parsed.some((t) => t.id === activeId.value)) {
       activeId.value = null;
       if (state.value === 'open') {
-        transition('idle');
+        await goState('idle');
+        geometryAlreadyUpdated = true;
       }
     }
   } catch (e) {
     console.error('Failed to load todos from disk in sticky:', e);
   } finally {
-    if (first) {
-      loading.value = false;
-      await snapIdle();
+    if (first) loading.value = false;
+    if (!geometryAlreadyUpdated) {
+      try {
+        await syncCurrentDockGeometry();
+      } catch (e) {
+        console.error('Failed to sync sticky dock geometry:', e);
+      }
     }
   }
 };
@@ -472,10 +492,10 @@ onUnmounted(() => {
     @pointermove="handlePointerMove"
     @pointerleave="handlePointerLeave"
   >
-    <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0, emptyCreate: state === 'create' && visibleRows.length === 0 }">
+    <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleTaskRows.length === 0, emptyCreate: state === 'create' && visibleTaskRows.length === 0 }">
       <div v-if="state !== 'collapsed'" class="dock-list">
         <button
-          v-for="t in visibleRows"
+          v-for="t in visibleTaskRows"
           :key="t.id"
           class="dock-tab"
           :class="{ done: t.completed, active: state === 'open' && activeId === t.id }"
@@ -486,19 +506,22 @@ onUnmounted(() => {
           <span class="dock-tab-title">{{ t.title || '便笺' }}</span>
         </button>
 
-        <div
+        <button
           v-if="overflowCount > 0"
-          class="dock-overflow-badge"
+          type="button"
+          class="dock-tab dock-overflow-tab"
+          :style="{ backgroundColor: getPaperTheme(themePaperColor).bg }"
           :title="`还有 ${overflowCount} 个便笺`"
-          @click="openInApp(rows[MAX_VISIBLE_TABS]?.id)"
+          :aria-label="`还有 ${overflowCount} 个便笺，点击在主界面查看`"
+          @click="openInApp(overflowTargetId)"
         >
-          +{{ overflowCount }}
-        </div>
+          <span class="dock-overflow-count">+{{ overflowCount }}</span>
+        </button>
       </div>
 
       <div
         class="dock-actions"
-        :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleRows.length === 0, emptyCreate: state === 'create' && visibleRows.length === 0 }"
+        :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleTaskRows.length === 0, emptyCreate: state === 'create' && visibleTaskRows.length === 0 }"
         role="group"
         aria-label="便签操作"
       >

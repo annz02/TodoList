@@ -23,10 +23,57 @@ fn save_todos(app: tauri::AppHandle, data: String) -> Result<(), String> {
     std::fs::write(path, data).map_err(|e| e.to_string())
 }
 
+const LEGACY_STICKY_NOTE_COLORS: [&str; 5] = ["green", "pink", "sand", "blue", "amber"];
+
+fn migrate_legacy_sticky_todos(data: &str) -> String {
+    let Ok(mut todos) = serde_json::from_str::<serde_json::Value>(data) else {
+        return data.to_string();
+    };
+    let Some(items) = todos.as_array_mut() else {
+        return data.to_string();
+    };
+
+    let mut changed = false;
+    for item in items {
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        let is_legacy_sticky_note = match (
+            object.get("color").and_then(serde_json::Value::as_str),
+            object.get("category").and_then(serde_json::Value::as_str),
+        ) {
+            (Some(color), Some(category)) => {
+                color == category
+                    && LEGACY_STICKY_NOTE_COLORS
+                        .iter()
+                        .any(|candidate| *candidate == color)
+                    && object.contains_key("startTime")
+            }
+            _ => false,
+        };
+
+        if is_legacy_sticky_note {
+            object.remove("category");
+            changed = true;
+        }
+    }
+
+    if changed {
+        serde_json::to_string(&todos).unwrap_or_else(|_| data.to_string())
+    } else {
+        data.to_string()
+    }
+}
+
 #[tauri::command]
 fn load_todos(app: tauri::AppHandle) -> Result<String, String> {
     let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("todos.json");
-    std::fs::read_to_string(path).or_else(|_| Ok("[]".to_string()))
+    let data = std::fs::read_to_string(&path).unwrap_or_else(|_| "[]".to_string());
+    let migrated = migrate_legacy_sticky_todos(&data);
+    if migrated != data {
+        let _ = std::fs::write(&path, &migrated);
+    }
+    Ok(migrated)
 }
 
 #[tauri::command]
@@ -540,4 +587,54 @@ pub fn run() {
     })
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::migrate_legacy_sticky_todos;
+    use serde_json::json;
+
+    #[test]
+    fn migrates_legacy_sticky_note_category_once() {
+        let data = json!([{
+            "id": "1",
+            "title": "手持式开发",
+            "color": "green",
+            "category": "green",
+            "startTime": "2026-12-01T02:55:34.040Z",
+            "completed": false,
+            "timeText": "10:55"
+        }])
+        .to_string();
+
+        let migrated = migrate_legacy_sticky_todos(&data);
+        let todos: serde_json::Value = serde_json::from_str(&migrated).unwrap();
+        assert!(todos[0].get("category").is_none());
+        assert_eq!(todos[0]["color"], "green");
+        assert_eq!(todos[0]["startTime"], "2026-12-01T02:55:34.040Z");
+        assert_eq!(migrate_legacy_sticky_todos(&migrated), migrated);
+    }
+
+    #[test]
+    fn preserves_explicit_categories() {
+        let data = json!([
+            {
+                "id": "1",
+                "title": "普通任务",
+                "color": "green",
+                "category": "工作",
+                "startTime": "2026-12-01T10:00"
+            },
+            {
+                "id": "2",
+                "title": "其他颜色任务",
+                "color": "red",
+                "category": "red",
+                "startTime": "2026-12-01T11:00"
+            }
+        ])
+        .to_string();
+
+        assert_eq!(migrate_legacy_sticky_todos(&data), data);
+    }
 }

@@ -4,6 +4,7 @@ import type { Todo } from '../types';
 import TaskItem from './TaskItem.vue';
 import InlineTaskCard from './InlineTaskCard.vue';
 import { getCategoryStyle } from '../utils/categoryColor';
+import { toYYYYMMDD } from '../utils/date';
 
 const props = defineProps<{
   todos: Todo[];
@@ -70,8 +71,8 @@ const nextMonth = () => {
 
 // Task date matching helper to support multi-day / date-range tasks
 const getTaskDateRange = (task: Todo): string[] => {
-  const startStr = task.startTime ? task.startTime.substring(0, 10) : '';
-  const endStr = task.dueDate ? task.dueDate.substring(0, 10) : '';
+  const startStr = toYYYYMMDD(task.startTime);
+  const endStr = toYYYYMMDD(task.dueDate);
 
   if (startStr && endStr && startStr <= endStr) {
     const dates: string[] = [];
@@ -91,7 +92,7 @@ const getTaskDateRange = (task: Todo): string[] => {
     return dates;
   }
 
-  const singleDate = startStr || endStr || task.completedAt || '';
+  const singleDate = startStr || endStr || toYYYYMMDD(task.completedAt);
   return singleDate ? [singleDate] : [];
 };
 

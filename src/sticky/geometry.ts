@@ -13,13 +13,14 @@ export const NOTE_W = 360;
 /** Fixed logical height of the open/create note sheet (strictly 250px). */
 export const NOTE_PAD_H = 250;
 /** Height of a single bookmark note tab. */
-export const TAB_H = 92;
+export const TAB_H = 94;
 /** Vertical overlap (px) between consecutive bookmark tabs. */
-export const TAB_OVERLAP = 10;
-/** Height of the overflow badge pill (+N). */
-export const OVERFLOW_BADGE_H = 28;
+export const TAB_OVERLAP = 8;
+/** Height of the compact +N overflow bookmark. */
+export const OVERFLOW_TAB_H = 52;
+
 /** Height carved out at the bottom of the column for the new note + collapse action buttons. */
-export const PLUS_ZONE_H = 72;
+export const PLUS_ZONE_H = 70;
 /** Vertical top/bottom padding buffer for the dock column. */
 export const DOCK_PAD_V = 16;
 /** Maximum visible tabs shown in the idle dock strip. */
@@ -52,19 +53,26 @@ export function dockHeightFor(state: DockState, nRows: number, workAreaLogicalH:
   }
   const maxBody = workAreaLogicalH - 2 * 8;
   const visible = Math.min(nRows, MAX_VISIBLE_TABS);
+  const taskTabs = nRows > MAX_VISIBLE_TABS ? MAX_VISIBLE_TABS - 1 : visible;
   const tabsH =
-    visible === 0
+    taskTabs === 0
       ? 0
       : TAB_H +
-        Math.max(0, visible - 1) * (TAB_H - TAB_OVERLAP) +
-        (nRows > MAX_VISIBLE_TABS ? OVERFLOW_BADGE_H + 4 : 0);
+        Math.max(0, taskTabs - 1) * (TAB_H - TAB_OVERLAP) +
+        (nRows > MAX_VISIBLE_TABS ? OVERFLOW_TAB_H - TAB_OVERLAP : 0);
   const stackH = DOCK_PAD_V + tabsH + PLUS_ZONE_H;
 
   // In open / create state: window height encloses both the note sheet (aligned to active tab top)
   // and the tab stack (stackH) so that neither the right column nor the note card is ever clipped.
   if (state === 'open' || state === 'create') {
+    const createCardTop = nRows > MAX_VISIBLE_TABS
+      ? 8 +
+        (MAX_VISIBLE_TABS - 1) * (TAB_H - TAB_OVERLAP) +
+        OVERFLOW_TAB_H -
+        TAB_OVERLAP
+      : 8 + visible * (TAB_H - TAB_OVERLAP);
     const cardTop = state === 'create'
-      ? 8 + Math.min(nRows, MAX_VISIBLE_TABS) * (TAB_H - TAB_OVERLAP)
+      ? createCardTop
       : 8 + Math.max(0, activeIdx) * (TAB_H - TAB_OVERLAP);
     const cardBottom = cardTop + NOTE_PAD_H + 16;
     return Math.min(Math.max(stackH, cardBottom), maxBody);
