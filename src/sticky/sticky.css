@@ -347,14 +347,12 @@ body {
   flex-direction: column;
   border-radius: 14px;
   border: 1px solid rgba(60, 48, 30, 0.12);
-  box-shadow: -4px 6px 22px rgba(0, 0, 0, 0.16);
   overflow: hidden;
-  transition: background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease;
+  transition: background-color 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dark .noty-paper-card {
   border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: -4px 6px 22px rgba(0, 0, 0, 0.45);
 }
 
 /* Slide-out & unfold transition for noty-sheet */
@@ -535,6 +533,12 @@ body {
 }
 
 .noty-action-pills {
+  --noty-pill-bg: color-mix(in srgb, var(--primary-color, #10b981) 12%, rgba(255, 255, 255, 0.46));
+  --noty-pill-bg-hover: color-mix(in srgb, var(--primary-color, #10b981) 22%, rgba(255, 255, 255, 0.52));
+  --noty-pill-border: color-mix(in srgb, var(--primary-color, #10b981) 24%, transparent);
+  --noty-pill-border-hover: color-mix(in srgb, var(--primary-color, #10b981) 42%, transparent);
+  --noty-pill-text: color-mix(in srgb, var(--primary-color, #10b981) 42%, #17201b);
+  --noty-pill-shadow: 0 3px 8px color-mix(in srgb, var(--primary-color, #10b981) 20%, transparent);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -543,42 +547,38 @@ body {
 
 .pill-btn {
   appearance: none;
-  border: none;
-  background: rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--noty-pill-border);
+  background: var(--noty-pill-bg);
   border-radius: 6px;
   padding: 4px 10px;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  color: inherit;
-  transition: background 0.15s ease, transform 0.15s ease;
+  color: var(--noty-pill-text);
+  box-shadow: 0 1px 2px rgba(23, 32, 27, 0.06);
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
-.pill-btn:hover {
-  background: rgba(0, 0, 0, 0.16);
+.pill-btn:hover:not(:disabled) {
+  background: var(--noty-pill-bg-hover);
+  border-color: var(--noty-pill-border-hover);
   transform: translateY(-1px);
+  box-shadow: var(--noty-pill-shadow);
 }
 
-.pill-delete:hover {
-  background: rgba(239, 68, 68, 0.2);
-  color: #991b1b;
+.pill-btn:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--primary-color, #10b981) 18%, transparent);
 }
 
-.dark .pill-delete:hover {
-  color: #fca5a5;
+.pill-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary-color, #10b981) 58%, transparent);
+  outline-offset: 2px;
 }
 
-.pill-save {
-  background: var(--ink);
-  color: #ffffff;
-}
-
-.pill-save:disabled {
+.pill-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.dark .pill-save {
-  background: #ffffff;
-  color: #191713;
+  transform: none;
+  box-shadow: none;
 }

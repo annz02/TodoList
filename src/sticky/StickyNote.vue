@@ -45,7 +45,7 @@ const editTitle = ref('');
 const editDescription = ref('');
 const editColor = ref(themePaperColor.value);
 const editColorTouched = ref(false);
-const saveStatusText = ref('Saved · just now');
+const saveStatusText = ref('刚刚保存');
 
 watch(themePaperColor, (color) => {
   if (state.value === 'create' && !editColorTouched.value) editColor.value = color;
@@ -160,7 +160,7 @@ async function goState(next: DockState, pickId?: string | null) {
       editTitle.value = active.value.title || '';
       editDescription.value = active.value.description || '';
       editColor.value = active.value.color || active.value.category || themePaperColor.value;
-      saveStatusText.value = 'Saved · just now';
+      saveStatusText.value = '刚刚保存';
     }
   }
 
@@ -169,7 +169,7 @@ async function goState(next: DockState, pickId?: string | null) {
     editDescription.value = '';
     editColor.value = themePaperColor.value;
     editColorTouched.value = false;
-    saveStatusText.value = 'New Note';
+    saveStatusText.value = '新便笺';
   }
 
   if (state.value === next && next !== 'open' && prevId === activeId.value) return;
@@ -259,10 +259,16 @@ function handlePointerLeave() {
 }
 
 function openTask(t: Todo) {
+  if (state.value === 'open' && activeId.value === t.id) {
+    void closeSheet();
+    return;
+  }
+
   if (state.value === 'open') {
     void goState('open', t.id);
     return;
   }
+
   void openSheet('open', t.id);
 }
 
@@ -279,7 +285,7 @@ function selectColor(colorId: string) {
 }
 
 function triggerAutoSave() {
-  saveStatusText.value = 'Saving…';
+  saveStatusText.value = '保存中…';
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(async () => {
     if (state.value === 'open' && active.value) {
@@ -288,7 +294,7 @@ function triggerAutoSave() {
       active.value.color = editColor.value;
       await saveTodos();
       emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
-      saveStatusText.value = 'Saved · just now';
+      saveStatusText.value = '刚刚保存';
     }
   }, 350);
 }
@@ -633,13 +639,13 @@ onUnmounted(() => {
 
               <div class="noty-action-pills">
                 <button class="pill-btn" @click="toggleDone(active)">
-                  {{ active.completed ? '已完成' : 'Archive' }}
+                  {{ active.completed ? '取消完成' : '标记完成' }}
                 </button>
                 <button class="pill-btn pill-delete" @click="deleteTask(active)">
-                  Delete
+                  删除
                 </button>
                 <button class="pill-btn" @click="closeSheet">
-                  Close
+                  关闭
                 </button>
               </div>
             </div>
@@ -658,7 +664,7 @@ onUnmounted(() => {
             <div class="noty-header">
               <div class="noty-header-title">新便笺</div>
               <div class="noty-header-right">
-                <span class="noty-saved-status">New Note</span>
+                <span class="noty-saved-status">新便笺</span>
               </div>
             </div>
 
@@ -705,7 +711,7 @@ onUnmounted(() => {
                   保存便笺
                 </button>
                 <button class="pill-btn" @click="cancelCreate">
-                  Close
+                  取消
                 </button>
               </div>
             </div>
