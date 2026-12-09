@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Todo } from '../types';
 import { useAIConfig } from '../composables/useAIConfig';
 import { useConversations, type AgentStep, type LocalMsg } from '../composables/useConversations';
-import { useAIAssistant } from '../composables/useAIAssistant';
+import { useAIAssistant, cleanCommitSubject, getTodayDateStr, getDateStrOffset, getYYYYMMDD, type GitFetchResult } from '../composables/useAIAssistant';
 import { useChatStream, type ChatMessage, type ToolDefinition } from '../composables/useChatStream';
 import { useWebSearch } from '../composables/useWebSearch';
 import { renderMarkdown, cleanDSMLTags } from '../utils/markdown';
@@ -276,10 +276,34 @@ const LOCAL_TOOLS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'get_today_tasks',
-      description: '快速查询用户在当前 Todolist 中的今日任务列表详情与完成率。',
+      description: '快速查询用户在当前 Todolist 中的今日任务列表详情、完成率，以及各任务配置的代码路径在今天的 Git 提交记录。当用户询问今天做了什么、今日工作或生成日报时优先调用。',
       parameters: {
         type: 'object',
         properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_task_commits',
+      description: '查询某个任务关联的代码路径在指定日期（默认今天）的 Git 提交记录。当用户询问某任务当天或昨天做了什么，或需要单条任务的提交明细时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskTitleOrId: {
+            type: 'string',
+            description: '任务标题、关键词或 ID（未提供 repoPath 时必填，用于读取该任务配置的代码路径）',
+          },
+          repoPath: {
+            type: 'string',
+            description: '本地仓库目录或 Git 网页地址（选填，提供时优先于任务配置）',
+          },
+          date: {
+            type: 'string',
+            description: '查询日期：today(今天) / yesterday(昨天) / YYYY-MM-DD，默认 today',
+          },
+        },
       },
     },
   },
@@ -605,7 +629,7 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
   const dateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 星期${['日', '一', '二', '三', '四', '五', '六'][now.getDay()]}`;
 
   const system = apiKey.value.trim()
-    ? `你是 Todolist 中的待办助手，由用户配置的大模型服务驱动。当前接入地址：${cfg.endpoint}；当前使用模型：${cfg.model}。当前时间：${dateStr}。\n【身份如实准则】：当被问到你是什么模型、由谁驱动、基于什么架构或框架时，请如实说明你是由用户配置的大模型服务（接入地址 ${cfg.endpoint}、模型 ${cfg.model}）驱动的待办助手，不要自称使用任何未用户配置或虚构的框架、架构或底层模型。\n【工具能力】：你可为用户调用丰富的待办管理与网络工具：\n- create_task: 新建单条待办任务（支持标题、详情、分类、开始时间、截止时间、优先级1-3）；\n- batch_create_tasks: 批量新建多条待办任务（每项支持标题、详情、分类、开始时间和截止时间）；\n- update_task: 修改已有待办的标题、详情、分类、起止时间、截止时间或优先级；\n- complete_task: 标记待办任务为已完成；\n- reopen_task: 重新打开/激活已完成的待办任务，将其恢复为未完成状态；\n- delete_task: 从列表中删除指定待办；\n- clear_completed_tasks: 一键清空所有已完成的历史任务；\n- restore_last_deleted: 撤销最近一次删除操作，恢复刚被删除的任务；\n- query_tasks: 灵活查询/筛选任务（支持按日期范围 today/tomorrow/this_week/all/具体日期、按状态 pending/completed/all、按分类、按关键词、优先级和数量限制检索）；\n- get_today_tasks: 快速查询今日任务详情与完成率；\n- web_search / fetch_webpage: 联网检索与网页深度阅读。\n【新建任务时间确认准则（核心规则，务必严格遵守）】：\n- 当用户要求创建/新建待办任务（例如“帮我建一个任务：写周报”、“添加待办买菜”）时：\n  1) 检查用户输入中是否包含了明确的【开始时间】或【结束/截止时间】（包括“明天上午10点到12点”、“今天下午3点前完成”、“从9月5日到9月8日”等具体或相对时间）；\n  2) 如果用户【未提供开始时间与结束时间】且未说明“不设时间”：\n     - 严禁擅自直接调用 create_task 或 batch_create_tasks；\n     - 必须先在回复中礼貌询问用户，例如：“好的，请问「[任务名称]」的**开始时间**和**截止/结束时间**分别安排在什么时候呢？（例如：今天下午 14:00 至 17:00，或明天截止；如果不需要设置时间也可直接告诉我）”；\n  3) 只有当用户在初次请求中已包含时间、在后续回复中补充了时间，或者用户明确表示“不需要时间/不用设时间”时，才调用 create_task / batch_create_tasks 完成创建。\n【操作准则与安全性】：\n1) 当用户提出增、删、改、查、重新激活、批量添加、撤销恢复或清空已完成的诉求时，请在满足前置条件后直接调用对应工具执行；\n2) 消歧确认：若工具返回 ambiguous（匹配到多条候选任务），请向用户友好列出候选任务并请求用户指明具体要操作哪一项，切勿擅自修改或删除；\n3) 回答请准确、专业、友好并使用中文。\n【排版要求（务必遵守）】：回答务必注重条理与可读性。\n1) 如果内容包含多个方面或步骤，先用 **加粗小节标题**（如 **一、要点分析**、**二、建议**）分节；\n2) 并列要点一律用行首符号 - 或有序 1. 2. 列表逐条列出，不要把它们吞进同一句话里；\n3) 段落与条目之间用空行分隔，不要输出连续一整段拥挤的文字墙；\n4) 不确定或有取舍时给出简短小结；内容简短时 1-3 条即可，不必强行堆砌。`
+    ? `你是 Todolist 中的待办助手，由用户配置的大模型服务驱动。当前接入地址：${cfg.endpoint}；当前使用模型：${cfg.model}。当前时间：${dateStr}。\n【身份如实准则】：当被问到你是什么模型、由谁驱动、基于什么架构或框架时，请如实说明你是由用户配置的大模型服务（接入地址 ${cfg.endpoint}、模型 ${cfg.model}）驱动的待办助手，不要自称使用任何未用户配置或虚构的框架、架构或底层模型。\n【工具能力】：你可为用户调用丰富的待办管理与网络工具：\n- create_task: 新建单条待办任务（支持标题、详情、分类、开始时间、截止时间、优先级1-3）；\n- batch_create_tasks: 批量新建多条待办任务（每项支持标题、详情、分类、开始时间和截止时间）；\n- update_task: 修改已有待办的标题、详情、分类、起止时间、截止时间或优先级；\n- complete_task: 标记待办任务为已完成；\n- reopen_task: 重新打开/激活已完成的待办任务，将其恢复为未完成状态；\n- delete_task: 从列表中删除指定待办；\n- clear_completed_tasks: 一键清空所有已完成的历史任务；\n- restore_last_deleted: 撤销最近一次删除操作，恢复刚被删除的任务；\n- query_tasks: 灵活查询/筛选任务（支持按日期范围 today/tomorrow/this_week/all/具体日期、按状态 pending/completed/all、按分类、按关键词、优先级和数量限制检索）；\n- get_today_tasks: 快速查询今日任务详情、完成率与各任务代码路径的今日提交；\n- get_task_commits: 查询指定任务或代码路径在某一天（今天/昨天/具体日期）的 Git 提交记录；\n- web_search / fetch_webpage: 联网检索与网页深度阅读。\n【新建任务时间确认准则（核心规则，务必严格遵守）】：\n- 当用户要求创建/新建待办任务（例如“帮我建一个任务：写周报”、“添加待办买菜”）时：\n  1) 检查用户输入中是否包含了明确的【开始时间】或【结束/截止时间】（包括“明天上午10点到12点”、“今天下午3点前完成”、“从9月5日到9月8日”等具体或相对时间）；\n  2) 如果用户【未提供开始时间与结束时间】且未说明“不设时间”：\n     - 严禁擅自直接调用 create_task 或 batch_create_tasks；\n     - 必须先在回复中礼貌询问用户，例如：“好的，请问「[任务名称]」的**开始时间**和**截止/结束时间**分别安排在什么时候呢？（例如：今天下午 14:00 至 17:00，或明天截止；如果不需要设置时间也可直接告诉我）”；\n  3) 只有当用户在初次请求中已包含时间、在后续回复中补充了时间，或者用户明确表示“不需要时间/不用设时间”时，才调用 create_task / batch_create_tasks 完成创建。\n【操作准则与安全性】：\n1) 当用户提出增、删、改、查、重新激活、批量添加、撤销恢复或清空已完成的诉求时，请在满足前置条件后直接调用对应工具执行；\n2) 消歧确认：若工具返回 ambiguous（匹配到多条候选任务），请向用户友好列出候选任务并请求用户指明具体要操作哪一项，切勿擅自修改或删除；\n3) 回答请准确、专业、友好并使用中文。\n【日报与工作总结准则】：当用户询问今天做了什么、完成了什么工作、生成工作日报或总结工作进展时，必须先调用 get_today_tasks（必要时再调用 get_task_commits）获取真实任务与代码提交，严禁仅凭任务标题编造工作内容；对配置了代码路径的任务，必须以实际 Git 提交为准，没有提交就如实说明；若工具结果标记 authorFiltered=false，需注明当日提交可能包含其他作者；对未配置代码路径（没有 gitUrl 或结果中没有 gitCommits）的任务，必须明确说明「该任务未配置代码路径，以下为基于任务信息的总结」，不得臆测具体代码改动。\n【排版要求（务必遵守）】：回答务必注重条理与可读性。\n1) 如果内容包含多个方面或步骤，先用 **加粗小节标题**（如 **一、要点分析**、**二、建议**）分节；\n2) 并列要点一律用行首符号 - 或有序 1. 2. 列表逐条列出，不要把它们吞进同一句话里；\n3) 段落与条目之间用空行分隔，不要输出连续一整段拥挤的文字墙；\n4) 不确定或有取舍时给出简短小结；内容简短时 1-3 条即可，不必强行堆砌。`
     : '你是 Todolist 的待办助手。当前未配置大模型 API，无法进行通用问答与在线推理；当被问到你是什么模型或由什么驱动时，请如实说明当前由软件内置规则驱动，并友好提醒用户先点击左下角 ⚙️「设置」完成模型配置，即可获得模型驱动的完整问答。如果你在生成日报，请按有结构、分段、分点的条理输出。';
 
   // Only feed the most recent turns to the model, so very long chats don't
@@ -1280,23 +1304,47 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
         } else if (toolName === 'get_today_tasks') {
           const step: AgentStep = {
             name: 'get_today_tasks',
-            title: `查询 Todolist 今日任务详情与进度`,
+            title: `查询 Todolist 今日任务详情与代码提交`,
             status: 'running',
           };
           tail.steps.push(step);
           await scrollToBottom();
 
           const st = assistant.stats.value;
+          const gitTaskCount = st.todayTasks.filter((t) => t.gitUrl && t.gitUrl.trim()).length;
+          if (gitTaskCount > 0) {
+            step.title = `正在读取 ${gitTaskCount} 个任务代码路径的今日提交…`;
+            await scrollToBottom();
+          }
+          const commitsMap =
+            gitTaskCount > 0 ? await assistant.fetchGitCommits() : new Map<string, GitFetchResult>();
+          const withCommits = (t: Todo) => {
+            const detail = formatTodoDetail(t);
+            const g = commitsMap.get(t.id);
+            if (!g) return detail;
+            return {
+              ...detail,
+              gitCommits: {
+                status: g.status,
+                commits:
+                  g.status === 'found' && g.commits
+                    ? g.commits.split('\n').filter(Boolean).map(cleanCommitSubject)
+                    : [],
+                authorFiltered: g.authorFiltered,
+                message: g.msg,
+              },
+            };
+          };
           const tasksInfo = {
             total: st.todayTasks.length,
             completedCount: st.completedToday.length,
             pendingCount: st.pendingToday.length,
             completionRate: `${st.completionRate}%`,
-            pendingTasks: st.pendingToday.map(formatTodoDetail),
-            completedTasks: st.completedToday.map(formatTodoDetail),
+            pendingTasks: st.pendingToday.map(withCommits),
+            completedTasks: st.completedToday.map(withCommits),
           };
           step.status = 'done';
-          step.title = `已获取今日待办：共 ${st.todayTasks.length} 项（未完成 ${st.pendingToday.length} 项，完成率 ${st.completionRate}%）`;
+          step.title = `已获取今日待办：共 ${st.todayTasks.length} 项（未完成 ${st.pendingToday.length} 项，完成率 ${st.completionRate}%）${gitTaskCount > 0 ? `，已读取 ${gitTaskCount} 个代码路径的提交` : ''}`;
           await scrollToBottom();
 
           conversation.push({
@@ -1305,6 +1353,100 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
             name: toolName,
             content: JSON.stringify(tasksInfo),
           });
+        } else if (toolName === 'get_task_commits') {
+          const query = String(args.taskTitleOrId || '').trim();
+          const explicitPath = String(args.repoPath || '').trim();
+          const rawDate = String(args.date || '').trim();
+          const dateStr =
+            !rawDate || rawDate === 'today' || rawDate === '今天'
+              ? getTodayDateStr()
+              : rawDate === 'yesterday' || rawDate === '昨天'
+                ? getDateStrOffset(-1)
+                : getYYYYMMDD(rawDate);
+
+          const step: AgentStep = {
+            name: 'get_task_commits',
+            title: `查询代码提交（${dateStr}）`,
+            status: 'running',
+          };
+          tail.steps.push(step);
+          await scrollToBottom();
+
+          let task: Todo | undefined;
+          let ambiguous: Todo[] | undefined;
+          if (query) {
+            const matchRes = findMatchingTasks(props.todos, query);
+            if (matchRes.ambiguous) ambiguous = matchRes.candidates;
+            else task = matchRes.match;
+          }
+          const repoPath = explicitPath || (task?.gitUrl || '').trim();
+          step.title = `查询《${task?.title || repoPath || query}》在 ${dateStr} 的代码提交`;
+
+          if (!explicitPath && query && ambiguous && ambiguous.length > 0) {
+            step.status = 'done';
+            step.title = '匹配到多个任务，等待用户确认';
+            conversation.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: toolName,
+              content: JSON.stringify({
+                success: false,
+                ambiguous: true,
+                candidates: ambiguous.map(formatTodoDetail),
+              }),
+            });
+          } else if (!repoPath) {
+            const taskMissing = !!query && !task;
+            step.status = 'error';
+            step.title = taskMissing ? `未找到任务「${query}」` : '查询失败：未找到可用的代码路径';
+            conversation.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: toolName,
+              content: JSON.stringify({
+                success: false,
+                error: taskMissing
+                  ? `未找到任务「${query}」，请确认任务标题或在 repoPath 中直接提供代码路径`
+                  : query
+                    ? `任务「${task?.title || query}」未配置代码路径，请先在任务中填写 git 地址或本地路径`
+                    : '请提供任务名称或代码路径',
+              }),
+            });
+          } else {
+            const probeTask = (task || {
+              id: '__adhoc_repo__',
+              title: repoPath,
+              gitUrl: repoPath,
+            }) as unknown as Todo;
+            const g = await assistant.fetchTaskCommits(probeTask, dateStr);
+            const commits =
+              g.status === 'found' && g.commits
+                ? g.commits.split('\n').filter(Boolean).map(cleanCommitSubject)
+                : [];
+            step.status = g.status === 'error' ? 'error' : 'done';
+            step.title =
+              g.status === 'found'
+                ? `《${task?.title || repoPath}》${dateStr} 共 ${commits.length} 条提交`
+                : g.status === 'empty'
+                  ? `《${task?.title || repoPath}》${dateStr} 无提交记录`
+                  : `读取失败：${g.msg || '未知错误'}`;
+            conversation.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: toolName,
+              content: JSON.stringify({
+                success: g.status !== 'error',
+                taskTitle: task?.title,
+                repoPath,
+                date: dateStr,
+                status: g.status,
+                commits,
+                authorFiltered: g.authorFiltered,
+                message: g.msg,
+              }),
+            });
+          }
+          await scrollToBottom();
         } else {
           conversation.push({
             role: 'tool',

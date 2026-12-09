@@ -7,12 +7,20 @@ import type { Todo } from '../types';
 // Time / date helpers
 // ---------------------------------------------------------------------------
 
-export const getTodayDateStr = (): string => {
-  const d = new Date();
+const formatDate = (d: Date): string => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+};
+
+export const getTodayDateStr = (): string => formatDate(new Date());
+
+/** Returns the YYYY-MM-DD string for today + days (negative for past days). */
+export const getDateStrOffset = (days: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return formatDate(d);
 };
 
 /** Robust date-string-to-YYYYMMDD converter (handles 今天/明天/M月D日/ISO/...). */
@@ -22,10 +30,11 @@ export function getYYYYMMDD(dateStr?: string): string {
   if (dateStr.includes('今天')) {
     return getTodayDateStr();
   }
+  if (dateStr.includes('昨天')) {
+    return getDateStrOffset(-1);
+  }
   if (dateStr.includes('明天')) {
-    const tm = new Date(today);
-    tm.setDate(tm.getDate() + 1);
-    return `${tm.getFullYear()}-${String(tm.getMonth() + 1).padStart(2, '0')}-${String(tm.getDate()).padStart(2, '0')}`;
+    return getDateStrOffset(1);
   }
   const ymd = dateStr.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
   if (ymd) {
@@ -49,6 +58,8 @@ export function getYYYYMMDD(dateStr?: string): string {
 export interface GitFetchResult {
   status: 'found' | 'empty' | 'error';
   commits?: string;
+  /** True when commits were filtered to the current git author; false means the fallback listed everyone. */
+  authorFiltered?: boolean;
   msg?: string;
 }
 
@@ -99,9 +110,20 @@ function parseWebGitUrl(url: string): GenericGitUrlInfo | null {
   return null;
 }
 
-async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, todayStr: string): Promise<GitFetchResult> {
-  const sinceISO = `${todayStr}T00:00:00Z`;
-  const untilISO = `${todayStr}T23:59:59Z`;
+function getLocalDayBoundsISO(dateStr: string): { since: string; until: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!m) {
+    return { since: `${dateStr}T00:00:00Z`, until: `${dateStr}T23:59:59Z` };
+  }
+  const start = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  end.setMilliseconds(-1);
+  return { since: start.toISOString(), until: end.toISOString() };
+}
+
+async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): Promise<GitFetchResult> {
+  const { since: sinceISO, until: untilISO } = getLocalDayBoundsISO(dateStr);
 
   // 1. GitHub public API
   if (webInfo.baseUrl.includes('github.com')) {
@@ -230,34 +252,39 @@ export function useAIAssistant(todos: Ref<Todo[]>) {
     return { todayTasks, completedToday, pendingToday, completionRate };
   });
 
-  async function fetchGitCommits(): Promise<Map<string, GitFetchResult>> {
-    const today = getTodayDateStr();
+  async function fetchTaskCommits(task: Todo, dateStr: string): Promise<GitFetchResult> {
+    const target = (task.gitUrl || '').trim();
+    if (!target) {
+      return { status: 'empty', msg: '该任务未配置代码路径' };
+    }
+    const webInfo = parseWebGitUrl(target);
+    if (webInfo) {
+      return fetchWebGitCommits(webInfo, dateStr);
+    }
+    try {
+      const res: any = await invoke('get_git_commits', { repoPath: target, dateStr });
+      const commits: string = typeof res === 'string' ? res : res?.commits || '';
+      const authorFiltered: boolean | undefined = typeof res === 'string' ? undefined : Boolean(res?.authorFiltered);
+      if (commits && commits.trim()) {
+        return { status: 'found', commits: commits.trim(), authorFiltered };
+      }
+      return { status: 'empty', msg: '已成功连接本地代码路径，但该日无 Commit 代码提交', authorFiltered };
+    } catch (err: any) {
+      return { status: 'error', msg: err?.message || String(err) || '路径不存在或不是本地有效的 Git 目录' };
+    }
+  }
+
+  async function fetchGitCommits(dateStr: string = getTodayDateStr()): Promise<Map<string, GitFetchResult>> {
     const map = new Map<string, GitFetchResult>();
-    const tasks = todayComputed.value;
+    const isToday = dateStr === getTodayDateStr();
+    const tasks = isToday ? todayComputed.value : todos.value;
     await Promise.all(
       tasks.map(async (task) => {
         if (!task.gitUrl || !task.gitUrl.trim()) return;
-        const webInfo = parseWebGitUrl(task.gitUrl);
-        if (webInfo) {
-          map.set(task.id, await fetchWebGitCommits(webInfo, today));
-        } else {
-          try {
-            const commits: string = await invoke('get_git_commits', {
-              repoPath: task.gitUrl.trim(),
-              dateStr: today,
-            });
-            if (commits && commits.trim()) {
-              map.set(task.id, { status: 'found', commits: commits.trim() });
-            } else {
-              map.set(task.id, { status: 'empty', msg: '已成功连接本地代码路径，但今日无 Commit 代码提交' });
-            }
-          } catch (err: any) {
-            map.set(task.id, { status: 'error', msg: err?.message || String(err) || '路径不存在或不是本地有效的 Git 目录' });
-          }
-        }
+        map.set(task.id, await fetchTaskCommits(task, dateStr));
       }),
     );
-    gitCommitsMap.value = map;
+    if (isToday) gitCommitsMap.value = map;
     return map;
   }
 
@@ -404,6 +431,7 @@ export function useAIAssistant(todos: Ref<Todo[]>) {
     gitCommitsMap,
     stats,
     fetchGitCommits,
+    fetchTaskCommits,
     builtInSummary,
     buildDataPrompt,
   };

@@ -241,11 +241,18 @@ fn get_sticky_visible(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitCommitResult {
+    author_filtered: bool,
+    commits: String,
+}
+
 #[tauri::command]
-fn get_git_commits(repo_path: String, date_str: String) -> Result<String, String> {
+fn get_git_commits(repo_path: String, date_str: String) -> Result<GitCommitResult, String> {
     let trimmed_path = repo_path.trim();
     if trimmed_path.is_empty() {
-        return Ok(String::new());
+        return Ok(GitCommitResult { author_filtered: true, commits: String::new() });
     }
 
     let path = std::path::Path::new(trimmed_path);
@@ -307,7 +314,7 @@ fn get_git_commits(repo_path: String, date_str: String) -> Result<String, String
             if out.status.success() {
                 let commits = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !commits.is_empty() {
-                    return Ok(commits);
+                    return Ok(GitCommitResult { author_filtered: true, commits });
                 }
             }
         }
@@ -332,7 +339,7 @@ fn get_git_commits(repo_path: String, date_str: String) -> Result<String, String
     }
 
     let commits = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(commits)
+    Ok(GitCommitResult { author_filtered: false, commits })
 }
 
 #[tauri::command]
