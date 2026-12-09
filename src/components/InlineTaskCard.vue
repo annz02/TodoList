@@ -9,7 +9,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'save', data: { title: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }): void;
+  (e: 'save', data: { title: string; description?: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }): void;
   (e: 'cancel'): void;
 }>();
 
@@ -24,6 +24,7 @@ const getCurrentNowISO = () => {
 };
 
 const title = ref('');
+const description = ref('');
 const category = ref('');
 const gitUrl = ref('');
 const startTime = ref(props.initialStartTime || getCurrentNowISO());
@@ -49,12 +50,14 @@ const handleSave = () => {
   const finalStartTime = startTime.value || getCurrentNowISO();
   emit('save', {
     title: title.value.trim(),
+    description: description.value.trim() || undefined,
     category: category.value.trim() || undefined,
     gitUrl: gitUrl.value.trim() || undefined,
     startTime: finalStartTime,
     dueDate: dueDate.value
   });
   title.value = '';
+  description.value = '';
   category.value = '';
   gitUrl.value = '';
   startTime.value = getCurrentNowISO();
@@ -114,6 +117,26 @@ onUnmounted(() => {
 
     <!-- Details: Same structure -->
     <div class="card-details">
+      <div class="description-create-row">
+        <div class="description-label">
+          <svg class="calendar-icon description-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="14" y2="17"></line>
+          </svg>
+          <span>详情</span>
+        </div>
+        <textarea
+          v-model="description"
+          class="description-textarea"
+          rows="3"
+          placeholder="补充背景、步骤或备注（可选）"
+          aria-label="任务详情"
+          @keyup.esc="emit('cancel')"
+        ></textarea>
+      </div>
+
       <div class="time-row">
         <svg class="calendar-icon purple" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
@@ -304,6 +327,50 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.description-create-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.description-label {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.description-icon {
+  color: #0ea5e9;
+}
+
+.description-textarea {
+  width: 100%;
+  min-height: 68px;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--bg-sidebar);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.description-textarea:focus {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 2px var(--primary-light);
+}
+
+.description-textarea::placeholder {
+  color: var(--text-muted);
 }
 
 .time-row {

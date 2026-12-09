@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import type { Todo } from '../types';
 import { toYYYYMMDD, isTodayTask } from '../utils/date';
-import { getPaperTheme, NOTY_PALETTE, type PaperTheme } from '../utils/categoryColor';
+import { getPaperTheme, matchPaperTheme, NOTY_PALETTE, type PaperTheme } from '../utils/categoryColor';
 import { EVENTS, type ThemeChangedPayload, type TodosChangedPayload } from '../events';
 import { useTheme } from '../composables/useTheme';
 import {
@@ -39,6 +39,14 @@ const availableNoteColors = computed(() => {
   const supportedColors = new Set(themeColors.map((color) => color.toLowerCase()));
   return NOTY_PALETTE.filter((color) => supportedColors.has(color.chip.toLowerCase()));
 });
+
+// Resolve the paper color for a task: an explicit color override wins, otherwise
+// every task follows the current app theme color (category never drives the color).
+function resolveNoteColorId(t: Todo | null | undefined): string {
+  if (!t) return themePaperColor.value;
+  if (t.color && matchPaperTheme(t.color)) return t.color;
+  return themePaperColor.value;
+}
 
 // Editing fields for open/create note
 const editTitle = ref('');
@@ -103,9 +111,7 @@ const active = computed(
   () => rows.value.find((t) => t.id === activeId.value) ?? null
 );
 
-const activeColorId = computed(
-  () => active.value?.color || active.value?.category || themePaperColor.value
-);
+const activeColorId = computed(() => resolveNoteColorId(active.value));
 
 const currentTheme = computed<PaperTheme>(() => {
   if (state.value === 'create') {
@@ -115,7 +121,7 @@ const currentTheme = computed<PaperTheme>(() => {
 });
 
 function getRowTheme(t: Todo): PaperTheme {
-  return getPaperTheme(t.color || t.category || themePaperColor.value);
+  return getPaperTheme(resolveNoteColorId(t));
 }
 
 function paperStyle(theme: PaperTheme): StyleValue {
@@ -160,7 +166,7 @@ async function goState(next: DockState, pickId?: string | null) {
     if (active.value) {
       editTitle.value = active.value.title || '';
       editDescription.value = active.value.description || '';
-      editColor.value = active.value.color || active.value.category || themePaperColor.value;
+      editColor.value = resolveNoteColorId(active.value);
       setStableSaveStatus();
     }
   }

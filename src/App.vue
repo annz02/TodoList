@@ -307,7 +307,11 @@ const handleUpdateTask = (updatedTask: Todo) => {
 const filteredTodos = computed(() => {
   let result = todos.value;
   if (searchQuery.value) {
-    result = result.filter(t => t.title.toLowerCase().includes(searchQuery.value.toLowerCase()));
+    const query = searchQuery.value.toLowerCase();
+    result = result.filter(t =>
+      t.title.toLowerCase().includes(query) ||
+      (t.description || '').toLowerCase().includes(query)
+    );
   }
   
   if (activeCategory.value === 'today') {
@@ -386,10 +390,11 @@ watch(activeCategory, () => {
 });
 
 
-const handleInlineSave = (data: { title: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }) => {
+const handleInlineSave = (data: { title: string; description?: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }) => {
   const newTask: Todo = {
     id: Date.now().toString(),
     title: data.title,
+    description: data.description || undefined,
     category: data.category || undefined,
     gitUrl: data.gitUrl || undefined,
     completed: false,
@@ -430,6 +435,7 @@ const recentlyDeletedStack = ref<Array<{ tasks: Todo[]; timestamp: number; desc:
 
 const handleCreateTaskFromAI = (data: {
   title: string;
+  description?: string;
   category?: string;
   dueDate?: string;
   startTime?: string;
@@ -439,6 +445,7 @@ const handleCreateTaskFromAI = (data: {
   const newTask: Todo = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title: data.title,
+    description: data.description?.trim() || undefined,
     category: data.category || '工作',
     completed: false,
     startTime: finalStartTime,
@@ -454,6 +461,7 @@ const handleCreateTaskFromAI = (data: {
 const handleBatchCreateTasksFromAI = (
   tasks: Array<{
     title: string;
+    description?: string;
     category?: string;
     dueDate?: string;
     startTime?: string;
@@ -466,6 +474,7 @@ const handleBatchCreateTasksFromAI = (
     const newTask: Todo = {
       id: `${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`,
       title: data.title,
+      description: data.description?.trim() || undefined,
       category: data.category || '工作',
       completed: false,
       startTime: finalStartTime,
@@ -592,6 +601,7 @@ const handleUpdateTaskFromAI = (data: {
   newDueDate?: string;
   newStartTime?: string;
   newPriority?: any;
+  newDescription?: string;
 }): Todo | null => {
   const index = findTaskIndexByAI(data.taskTitleOrId);
   if (index !== -1) {
@@ -609,6 +619,9 @@ const handleUpdateTaskFromAI = (data: {
     }
     if (data.newPriority !== undefined) {
       task.priority = normalizePriority(data.newPriority);
+    }
+    if (data.newDescription !== undefined) {
+      task.description = data.newDescription.trim() || undefined;
     }
     saveTodos();
     return task;

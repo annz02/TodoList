@@ -38,8 +38,9 @@ export const NOTY_PALETTE: PaperTheme[] = [
   },
 ];
 
-export function getPaperTheme(colorOrCategory?: string): PaperTheme {
-  if (!colorOrCategory) return NOTY_PALETTE[1]; // Default Pink (#FBCFE8)
+/** Match a palette theme by id, known keyword or brand hex; returns null when unknown. */
+export function matchPaperTheme(colorOrCategory?: string): PaperTheme | null {
+  if (!colorOrCategory) return null;
   const query = colorOrCategory.trim().toLowerCase();
 
   const byId = NOTY_PALETTE.find((p) => p.id === query);
@@ -51,6 +52,15 @@ export function getPaperTheme(colorOrCategory?: string): PaperTheme {
   if (query.includes('蓝') || query.includes('blue') || query.includes('工作') || query === '#3b82f6') return NOTY_PALETTE[3];
   if (query.includes('橙') || query.includes('黄') || query.includes('amber') || query.includes('学习') || query.includes('紧急') || query === '#f59e0b') return NOTY_PALETTE[4];
 
+  return null;
+}
+
+export function getPaperTheme(colorOrCategory?: string): PaperTheme {
+  if (!colorOrCategory) return NOTY_PALETTE[1]; // Default Pink (#FBCFE8)
+  const matched = matchPaperTheme(colorOrCategory);
+  if (matched) return matched;
+
+  const query = colorOrCategory.trim().toLowerCase();
   let hash = 0;
   for (let i = 0; i < query.length; i++) {
     hash = (hash << 5) - hash + query.charCodeAt(i);

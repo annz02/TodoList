@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import type { Todo } from '../types';
 import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
@@ -20,6 +20,10 @@ const editCategory = ref('');
 const editGitUrl = ref('');
 const editStartTime = ref('');
 const editDueDate = ref('');
+const editDescription = ref('');
+const descriptionPreviewRef = ref<HTMLElement | null>(null);
+const descriptionOverflows = ref(false);
+const isDescriptionExpanded = ref(false);
 
 const isPathCopied = ref(false);
 let copyTimer: any = null;
@@ -55,6 +59,25 @@ const handleSelectFolder = async () => {
   }
 };
 
+const updateDescriptionOverflow = async () => {
+  await nextTick();
+  const el = descriptionPreviewRef.value;
+  if (!el) return;
+  descriptionOverflows.value = el.scrollHeight > el.clientHeight + 1;
+};
+
+const toggleDescription = () => {
+  isDescriptionExpanded.value = !isDescriptionExpanded.value;
+};
+
+watch(
+  () => [props.task.id, props.task.description, isEditing.value] as const,
+  () => {
+    isDescriptionExpanded.value = false;
+    if (!isEditing.value) void updateDescriptionOverflow();
+  },
+  { immediate: true, flush: 'post' }
+);
 
 const startEditing = () => {
   editTitle.value = props.task.title;
@@ -62,6 +85,7 @@ const startEditing = () => {
   editGitUrl.value = props.task.gitUrl || '';
   editStartTime.value = props.task.startTime || '';
   editDueDate.value = props.task.dueDate || '';
+  editDescription.value = props.task.description || '';
   isEditing.value = true;
 };
 
@@ -74,6 +98,7 @@ const handleSaveEdit = () => {
   emit('update-task', {
     ...props.task,
     title: editTitle.value.trim(),
+    description: editDescription.value.trim() || undefined,
     category: editCategory.value.trim() || undefined,
     gitUrl: editGitUrl.value.trim() || undefined,
     startTime: editStartTime.value || undefined,
@@ -217,6 +242,32 @@ const displayDueDate = computed(() => {
     <!-- Details: Same structure -->
     <div class="card-details">
       <template v-if="!isEditing">
+        <div v-if="task.description" class="task-description">
+          <div class="task-description-header">
+            <svg class="calendar-icon description-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="8" y1="13" x2="16" y2="13"></line>
+              <line x1="8" y1="17" x2="14" y2="17"></line>
+            </svg>
+            <span>详情</span>
+            <button
+              v-if="descriptionOverflows || isDescriptionExpanded"
+              class="description-toggle"
+              type="button"
+              :aria-expanded="isDescriptionExpanded"
+              @click.stop="toggleDescription"
+            >
+              {{ isDescriptionExpanded ? '收起' : '展开' }}
+            </button>
+          </div>
+          <p
+            ref="descriptionPreviewRef"
+            class="task-description-text"
+            :class="{ expanded: isDescriptionExpanded }"
+          >{{ task.description }}</p>
+        </div>
+
         <div class="time-row">
           <svg class="calendar-icon purple" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
@@ -294,6 +345,26 @@ const displayDueDate = computed(() => {
       </template>
 
       <template v-else>
+        <div class="description-edit-block">
+          <div class="task-description-header">
+            <svg class="calendar-icon description-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="8" y1="13" x2="16" y2="13"></line>
+              <line x1="8" y1="17" x2="14" y2="17"></line>
+            </svg>
+            <span>详情</span>
+          </div>
+          <textarea
+            v-model="editDescription"
+            class="task-description-textarea"
+            rows="3"
+            placeholder="补充背景、步骤或备注（可选）"
+            aria-label="任务详情"
+            @keyup.esc="cancelEditing"
+          ></textarea>
+        </div>
+
         <div class="time-row">
           <svg class="calendar-icon purple" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
@@ -542,6 +613,123 @@ const displayDueDate = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.task-description,
+.description-edit-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-description {
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary-color) 14%, var(--border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary-color) 5%, var(--bg-sidebar));
+}
+
+.task-description-header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.description-icon {
+  color: #0ea5e9;
+}
+
+.description-toggle {
+  margin-left: auto;
+  padding: 2px 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--primary-color);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.description-toggle:hover {
+  background: var(--primary-light);
+}
+
+.task-description-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.task-description-text.expanded {
+  display: block;
+  max-height: 120px;
+  padding-right: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-secondary) 34%, transparent) transparent;
+}
+
+.task-description-text::-webkit-scrollbar {
+  width: 6px;
+}
+
+.task-description-text::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.task-description-text::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-secondary) 34%, transparent);
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+.task-description-text::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--primary-color) 70%, var(--text-secondary));
+}
+
+.task-card.completed .task-description-text {
+  color: var(--text-muted);
+}
+
+.task-description-textarea {
+  width: 100%;
+  min-height: 68px;
+  max-height: 300px;
+  box-sizing: border-box;
+  resize: vertical;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--bg-sidebar);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.task-description-textarea:focus {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 2px var(--primary-light);
+}
+
+.task-description-textarea::placeholder {
+  color: var(--text-muted);
 }
 
 .time-row {

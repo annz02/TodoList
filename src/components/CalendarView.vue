@@ -18,7 +18,7 @@ const emit = defineEmits<{
   (e: 'toggle', task: Todo): void;
   (e: 'delete', id: string): void;
   (e: 'update-task', updated: Todo): void;
-  (e: 'save-inline', data: { title: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }): void;
+  (e: 'save-inline', data: { title: string; description?: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }): void;
   (e: 'cancel-inline'): void;
   (e: 'open-create', initialStartTime?: string): void;
 }>();
