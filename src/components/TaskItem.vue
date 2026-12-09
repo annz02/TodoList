@@ -5,6 +5,7 @@ import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
 import { parsePathDisplay, openInEditor, openRemoteLink, copyToClipboard } from '../utils/pathUtils';
 import { formatLocalTimeHHmm } from '../utils/date';
+import { getCategoryTheme } from '../utils/categoryColor';
 
 const props = defineProps<{ task: Todo; isSelected?: boolean }>();
 const emit = defineEmits<{
@@ -27,6 +28,15 @@ const isDescriptionExpanded = ref(false);
 
 const isPathCopied = ref(false);
 let copyTimer: any = null;
+
+const categoryTagStyle = computed(() => {
+  const theme = getCategoryTheme(props.task.category);
+  if (!theme) return {};
+  return {
+    backgroundColor: `color-mix(in srgb, ${theme.chip} 15%, transparent)`,
+    color: theme.chip,
+  };
+});
 
 const parsedGitInfo = computed(() => {
   return parsePathDisplay(props.task.gitUrl);
@@ -274,7 +284,7 @@ const displayDueDate = computed(() => {
             <line x1="7" y1="7" x2="7.01" y2="7"></line>
           </svg>
           <span class="time-label">分类</span>
-          <span v-if="task.category" class="category-tag" :title="task.category">{{ task.category }}</span>
+          <span v-if="task.category" class="category-tag" :style="categoryTagStyle" :title="task.category">{{ task.category }}</span>
           <span v-else class="time-value muted">未设分类</span>
         </div>
 
@@ -939,8 +949,8 @@ const displayDueDate = computed(() => {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  background-color: color-mix(in srgb, #8b5cf6 15%, transparent);
-  color: #8b5cf6;
+  background-color: color-mix(in srgb, var(--primary-color) 15%, transparent);
+  color: var(--primary-color);
   border-radius: 6px;
   font-size: 12.5px;
   font-weight: 500;
@@ -981,7 +991,7 @@ const displayDueDate = computed(() => {
 }
 
 :global(.dark) .category-tag {
-  background-color: rgba(139, 92, 246, 0.25);
-  color: #a78bfa;
+  background-color: color-mix(in srgb, var(--primary-color) 22%, transparent);
+  color: var(--primary-color);
 }
 </style>

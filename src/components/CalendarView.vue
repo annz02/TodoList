@@ -44,6 +44,18 @@ const formatYYYYMMDD = (d: Date) => {
   return `${y}-${m}-${day}`;
 };
 
+// Known semantic categories get their palette color; others fall back to the theme color via CSS.
+const categoryPillStyle = (task: Todo) => {
+  const style = getCategoryStyle(task.category);
+  if (!style) return {};
+  return {
+    '--pill-bg': style.bg,
+    '--pill-color': style.text,
+    '--pill-dark-bg': style.darkBg,
+    '--pill-dark-color': style.darkText,
+  };
+};
+
 // Navigation
 const goToToday = () => {
   currentYear.value = now.getFullYear();
@@ -335,12 +347,7 @@ const weekdaysHeader = [
                   class="mini-task-pill"
                   :class="{ completed: t.completed }"
                   :title="t.title + ' (点击弹框查看与编辑)'"
-                  :style="{
-                    '--pill-bg': getCategoryStyle(t.category).bg,
-                    '--pill-color': getCategoryStyle(t.category).text,
-                    '--pill-dark-bg': getCategoryStyle(t.category).darkBg,
-                    '--pill-dark-color': getCategoryStyle(t.category).darkText
-                  }"
+                  :style="categoryPillStyle(t)"
                   @click="openTaskCard($event, t)"
                 >
                   <span class="mini-task-dot"></span>
@@ -700,8 +707,8 @@ const weekdaysHeader = [
   border-radius: 4px;
   font-size: clamp(9.5px, 0.75vw, 11px);
   font-weight: 500;
-  background-color: var(--pill-bg);
-  color: var(--pill-color);
+  background-color: var(--pill-bg, color-mix(in srgb, var(--primary-color) 14%, var(--bg-main)));
+  color: var(--pill-color, var(--primary-color));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -941,8 +948,8 @@ const weekdaysHeader = [
 
 /* Dark Mode Overrides */
 :global(.dark) .mini-task-pill {
-  background-color: var(--pill-dark-bg);
-  color: var(--pill-dark-color);
+  background-color: var(--pill-dark-bg, color-mix(in srgb, var(--primary-color) 22%, var(--bg-sidebar)));
+  color: var(--pill-dark-color, var(--primary-color));
 }
 
 :global(.dark) .calendar-left-panel,

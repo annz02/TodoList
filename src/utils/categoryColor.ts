@@ -38,38 +38,44 @@ export const NOTY_PALETTE: PaperTheme[] = [
   },
 ];
 
-/** Match a palette theme by id, known keyword or brand hex; returns null when unknown. */
-export function matchPaperTheme(colorOrCategory?: string): PaperTheme | null {
-  if (!colorOrCategory) return null;
-  const query = colorOrCategory.trim().toLowerCase();
+/** Semantic category → palette id. Only exact category names are mapped. */
+const CATEGORY_THEME_MAP: Record<string, string> = {
+  工作: 'blue',
+  开发: 'green',
+  学习: 'amber',
+  生活: 'pink',
+};
 
+/** Resolve a known semantic category to its palette theme; returns null otherwise. */
+export function getCategoryTheme(category?: string): PaperTheme | null {
+  if (!category) return null;
+  const id = CATEGORY_THEME_MAP[category.trim().toLowerCase()];
+  if (!id) return null;
+  return NOTY_PALETTE.find((p) => p.id === id) ?? null;
+}
+
+/** Match an explicit color value (palette id or legacy hex); returns null when unknown. */
+export function matchPaperTheme(color?: string): PaperTheme | null {
+  if (!color) return null;
+  const query = color.trim().toLowerCase();
   const byId = NOTY_PALETTE.find((p) => p.id === query);
   if (byId) return byId;
-
-  if (query.includes('绿') || query.includes('green') || query.includes('开发') || query === '#10b981') return NOTY_PALETTE[0];
-  if (query.includes('粉') || query.includes('pink') || query.includes('生活') || query === '#ec4899') return NOTY_PALETTE[1];
-  if (query.includes('沙') || query.includes('sand') || query.includes('金') || query === '#e7dbb8') return NOTY_PALETTE[2];
-  if (query.includes('蓝') || query.includes('blue') || query.includes('工作') || query === '#3b82f6') return NOTY_PALETTE[3];
-  if (query.includes('橙') || query.includes('黄') || query.includes('amber') || query.includes('学习') || query.includes('紧急') || query === '#f59e0b') return NOTY_PALETTE[4];
-
+  const byHex = NOTY_PALETTE.find(
+    (p) => p.bg.toLowerCase() === query || p.chip.toLowerCase() === query,
+  );
+  if (byHex) return byHex;
+  if (query === '#e7dbb8') return NOTY_PALETTE[2]; // legacy sand hex
   return null;
 }
 
-export function getPaperTheme(colorOrCategory?: string): PaperTheme {
-  if (!colorOrCategory) return NOTY_PALETTE[1]; // Default Pink (#FBCFE8)
-  const matched = matchPaperTheme(colorOrCategory);
-  if (matched) return matched;
-
-  const query = colorOrCategory.trim().toLowerCase();
-  let hash = 0;
-  for (let i = 0; i < query.length; i++) {
-    hash = (hash << 5) - hash + query.charCodeAt(i);
-  }
-  return NOTY_PALETTE[Math.abs(hash) % NOTY_PALETTE.length];
+export function getPaperTheme(color?: string): PaperTheme {
+  return matchPaperTheme(color) ?? NOTY_PALETTE[1]; // Default Pink
 }
 
+/** Known category → its palette style; null lets callers fall back to the theme color. */
 export function getCategoryStyle(name?: string) {
-  const theme = getPaperTheme(name);
+  const theme = getCategoryTheme(name);
+  if (!theme) return null;
   return {
     bg: theme.bg,
     text: '#1E293B',
