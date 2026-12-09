@@ -71,15 +71,15 @@ let saveStatusResetTimer: ReturnType<typeof setTimeout> | undefined;
 let sheetSequence = 0;
 let unlistenTodos: (() => void) | undefined;
 
-const allToday = computed(() =>
-  todos.value.filter((t) => isTodayTask(t, now.value))
-);
+// Completed tasks disappear from the dock entirely; only unfinished tasks that
+// belong to today are shown as tabs.
+function isDockVisible(t: Todo): boolean {
+  return !t.completed && isTodayTask(t, now.value);
+}
 
-const rows = computed(() => {
-  const list = allToday.value.slice();
-  list.sort((a, b) => Number(a.completed) - Number(b.completed));
-  return list;
-});
+const allToday = computed(() => todos.value.filter(isDockVisible));
+
+const rows = computed(() => allToday.value.slice());
 
 const hasOverflow = computed(() => rows.value.length > MAX_VISIBLE_TABS);
 const visibleTaskRows = computed(() =>
@@ -441,7 +441,10 @@ const loadFromDisk = async (first = false) => {
     const parsed: Todo[] = JSON.parse(data);
     todos.value = parsed;
 
-    if (activeId.value && !parsed.some((t) => t.id === activeId.value)) {
+    const activeStillVisible = parsed.some(
+      (t) => t.id === activeId.value && isDockVisible(t),
+    );
+    if (activeId.value && !activeStillVisible) {
       activeId.value = null;
       if (state.value === 'open') {
         await goState('idle');
