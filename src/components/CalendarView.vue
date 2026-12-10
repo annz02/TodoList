@@ -3,7 +3,8 @@ import { ref, computed } from 'vue';
 import type { Todo } from '../types';
 import TaskItem from './TaskItem.vue';
 import InlineTaskCard from './InlineTaskCard.vue';
-import { getCategoryStyle } from '../utils/categoryColor';
+import { getCategoryTheme, matchPaperTheme, getPaperTheme } from '../utils/categoryColor';
+import { useTheme } from '../composables/useTheme';
 import { toYYYYMMDD } from '../utils/date';
 
 const props = defineProps<{
@@ -44,15 +45,20 @@ const formatYYYYMMDD = (d: Date) => {
   return `${y}-${m}-${day}`;
 };
 
-// Known semantic categories get their palette color; others fall back to the theme color via CSS.
+const { primaryColor } = useTheme();
+
+// Resolve every task pill to a solid palette background. An explicit task color
+// wins, then the semantic category, then the current theme color.
 const categoryPillStyle = (task: Todo) => {
-  const style = getCategoryStyle(task.category);
-  if (!style) return {};
+  const theme =
+    matchPaperTheme(task.color) ??
+    getCategoryTheme(task.category) ??
+    getPaperTheme(primaryColor.value);
   return {
-    '--pill-bg': style.bg,
-    '--pill-color': style.text,
-    '--pill-dark-bg': style.darkBg,
-    '--pill-dark-color': style.darkText,
+    '--pill-bg': theme.bg,
+    '--pill-color': '#1E293B',
+    '--pill-dark-bg': theme.bg,
+    '--pill-dark-color': '#1E293B',
   };
 };
 
@@ -723,7 +729,7 @@ const weekdaysHeader = [
 
 .mini-task-pill.completed {
   text-decoration: line-through;
-  opacity: 0.6;
+  opacity: 1;
 }
 
 .mini-task-dot {
