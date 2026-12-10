@@ -76,6 +76,25 @@ fn load_todos(app: tauri::AppHandle) -> Result<String, String> {
     Ok(migrated)
 }
 
+/// Read a text file, falling back to `fallback` when it does not exist yet.
+/// Extracted so the missing-file behaviour is unit-testable.
+fn read_text_or(path: &std::path::Path, fallback: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|_| fallback.to_string())
+}
+
+#[tauri::command]
+fn save_notes(app: tauri::AppHandle, data: String) -> Result<(), String> {
+    let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("notes.json");
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(path, data).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn load_notes(app: tauri::AppHandle) -> Result<String, String> {
+    let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("notes.json");
+    Ok(read_text_or(&path, "[]"))
+}
+
 #[tauri::command]
 fn save_settings(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("settings.json");
@@ -485,7 +504,7 @@ pub fn run() {
       }
     })
     .invoke_handler(tauri::generate_handler![
-        save_todos, load_todos, save_settings, load_settings,
+        save_todos, load_todos, save_notes, load_notes, save_settings, load_settings,
         get_dock_anchor, apply_dock_geometry,
         toggle_sticky_window, set_sticky_visible, get_sticky_visible,
         get_git_commits, select_folder, open_url,
@@ -513,7 +532,7 @@ pub fn run() {
       app.manage(update_state.clone());
       update::spawn_startup_check(app.handle().clone(), update_state);
 
-      // Desktop sticky-note window showing today's tasks, docked to the right edge
+      // Desktop sticky-note window showing free-form notes, docked to the right edge
       // of the work area. Created eager, then snapped to the REST pose immediately
       // so it never flashes at the origin. Its frontend (StickyNote.vue) re-derives
       // the same pose on mount and animates rest→fan→open via apply_dock_geometry.
@@ -523,7 +542,7 @@ pub fn run() {
         "sticky",
         tauri::WebviewUrl::App("sticky.html".into()),
       )
-      .title("今日便签")
+      .title("桌面便笺")
       .inner_size(8.0, 600.0)
       .resizable(false)
       .decorations(false)
@@ -554,7 +573,7 @@ pub fn run() {
         app,
         &[
           &MenuItem::with_id(app, "show-main", "显示主界面", true, None::<&str>)?,
-          &MenuItem::with_id(app, "toggle", "显示 / 隐藏便签", true, None::<&str>)?,
+          &MenuItem::with_id(app, "toggle", "显示 / 隐藏便笺", true, None::<&str>)?,
           &PredefinedMenuItem::separator(app)?,
           &MenuItem::with_id(app, "quit", "退出 Todolist", true, None::<&str>)?,
         ],
@@ -644,5 +663,27 @@ mod tests {
         .to_string();
 
         assert_eq!(migrate_legacy_sticky_todos(&data), data);
+    }
+}
+
+#[cfg(test)]
+mod note_storage_tests {
+    use super::read_text_or;
+
+    #[test]
+    fn notes_file_missing_returns_empty_array() {
+        let path = std::env::temp_dir().join("todolist-missing-notes-test.json");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(read_text_or(&path, "[]"), "[]");
+    }
+
+    #[test]
+    fn notes_file_roundtrip_preserves_unicode_and_newlines() {
+        let path = std::env::temp_dir().join("todolist-notes-roundtrip-test.json");
+        let payload = "[{\"id\":\"1\",\"title\":\"会议记录\",\"content\":\"第一行\\n第二行\"}]";
+        std::fs::write(&path, payload).unwrap();
+        let loaded = read_text_or(&path, "[]");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded, payload);
     }
 }

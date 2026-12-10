@@ -63,3 +63,24 @@ export function isTodayTask(todo: Todo, now: Date): boolean {
 
   return true;
 }
+
+/** Human friendly timestamp for notes: 今天 14:32 / 昨天 09:10 / 12月3日 14:32 / 2025年12月3日 */
+export function formatNoteTimestamp(dateValue?: string | Date, now: Date = new Date()): string {
+  if (!dateValue) return '';
+  const d = new Date(dateValue);
+  if (isNaN(d.getTime())) return '';
+  const hhmm = formatLocalTimeHHmm(d);
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+  if (sameDay(d, now)) return `今天 ${hhmm}`;
+
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (sameDay(d, yesterday)) return `昨天 ${hhmm}`;
+
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`;
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}

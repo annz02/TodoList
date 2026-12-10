@@ -2,10 +2,10 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, type StyleValue } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import type { Todo } from '../types';
-import { toYYYYMMDD, isTodayTask } from '../utils/date';
+import type { Note, Todo } from '../types';
+import { formatLocalTimeHHmm } from '../utils/date';
 import { getPaperTheme, matchPaperTheme, NOTY_PALETTE, type PaperTheme } from '../utils/categoryColor';
-import { EVENTS, type ThemeChangedPayload, type TodosChangedPayload } from '../events';
+import { EVENTS, type ThemeChangedPayload, type NotesChangedPayload, type TodosChangedPayload } from '../events';
 import { useTheme } from '../composables/useTheme';
 import {
   dockLayout,
@@ -23,8 +23,7 @@ const { initTheme, applyExternalTheme, primaryColor, themeColors } = useTheme();
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------
-const todos = ref<Todo[]>([]);
-const now = ref(new Date());
+const notes = ref<Note[]>([]);
 const loading = ref(true);
 const sheetVisible = ref(false);
 
@@ -40,17 +39,16 @@ const availableNoteColors = computed(() => {
   return NOTY_PALETTE.filter((color) => supportedColors.has(color.chip.toLowerCase()));
 });
 
-// Resolve the paper color for a task: an explicit color override wins, otherwise
-// every task follows the current app theme color (category never drives the color).
-function resolveNoteColorId(t: Todo | null | undefined): string {
-  if (!t) return themePaperColor.value;
-  if (t.color && matchPaperTheme(t.color)) return t.color;
+// An explicit note color wins; otherwise the note follows the app theme color.
+function resolveNoteColorId(n: Note | null | undefined): string {
+  if (!n) return themePaperColor.value;
+  if (n.color && matchPaperTheme(n.color)) return n.color;
   return themePaperColor.value;
 }
 
 // Editing fields for open/create note
 const editTitle = ref('');
-const editDescription = ref('');
+const editContent = ref('');
 const editColor = ref(themePaperColor.value);
 const editColorTouched = ref(false);
 const saveStatusText = ref('已自动保存');
@@ -60,7 +58,7 @@ watch(themePaperColor, (color) => {
 });
 
 const titleInputRef = ref<HTMLInputElement | null>(null);
-const descTextareaRef = ref<HTMLTextAreaElement | null>(null);
+const contentTextareaRef = ref<HTMLTextAreaElement | null>(null);
 
 const OPEN_IDLE_MS = 60000;
 const SHEET_LEAVE_MS = 180;
@@ -69,17 +67,21 @@ let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let saveDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 let saveStatusResetTimer: ReturnType<typeof setTimeout> | undefined;
 let sheetSequence = 0;
-let unlistenTodos: (() => void) | undefined;
+let unlistenNotes: (() => void) | undefined;
 
-// Completed tasks disappear from the dock entirely; only unfinished tasks that
-// belong to today are shown as tabs.
-function isDockVisible(t: Todo): boolean {
-  return !t.completed && isTodayTask(t, now.value);
-}
+// Stable order: pinned first, then newest created. Editing a note must not make
+// its bookmark jump around while the user is typing.
+const allNotes = computed(() =>
+  notes.value
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+    )
+);
 
-const allToday = computed(() => todos.value.filter(isDockVisible));
-
-const rows = computed(() => allToday.value.slice());
+const rows = computed(() => allNotes.value.slice());
 
 const hasOverflow = computed(() => rows.value.length > MAX_VISIBLE_TABS);
 const visibleTaskRows = computed(() =>
@@ -93,7 +95,7 @@ const overflowTargetId = computed(() => rows.value[visibleTaskRows.value.length]
 
 const activeIndex = computed(() => {
   if (state.value === 'create') return renderedTabCount.value;
-  const idx = visibleTaskRows.value.findIndex((t) => t.id === activeId.value);
+  const idx = visibleTaskRows.value.findIndex((n) => n.id === activeId.value);
   return idx >= 0 ? idx : 0;
 });
 
@@ -108,7 +110,7 @@ const cardTopPx = computed(() => {
 });
 
 const active = computed(
-  () => rows.value.find((t) => t.id === activeId.value) ?? null
+  () => rows.value.find((n) => n.id === activeId.value) ?? null
 );
 
 const activeColorId = computed(() => resolveNoteColorId(active.value));
@@ -120,8 +122,8 @@ const currentTheme = computed<PaperTheme>(() => {
   return getPaperTheme(activeColorId.value);
 });
 
-function getRowTheme(t: Todo): PaperTheme {
-  return getPaperTheme(resolveNoteColorId(t));
+function getRowTheme(n: Note): PaperTheme {
+  return getPaperTheme(resolveNoteColorId(n));
 }
 
 function paperStyle(theme: PaperTheme): StyleValue {
@@ -131,6 +133,11 @@ function paperStyle(theme: PaperTheme): StyleValue {
     // Buttons inside the paper follow the note's own color, not the app theme.
     '--noty-accent': theme.chip,
   };
+}
+
+function formatUpdated(n: Note): string {
+  const raw = n.updatedAt || n.createdAt;
+  return raw ? formatLocalTimeHHmm(raw) : '';
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +174,7 @@ async function goState(next: DockState, pickId?: string | null) {
     activeId.value = pickId ?? null;
     if (active.value) {
       editTitle.value = active.value.title || '';
-      editDescription.value = active.value.description || '';
+      editContent.value = active.value.content || '';
       editColor.value = resolveNoteColorId(active.value);
       setStableSaveStatus();
     }
@@ -175,7 +182,7 @@ async function goState(next: DockState, pickId?: string | null) {
 
   if (next === 'create') {
     editTitle.value = '';
-    editDescription.value = '';
+    editContent.value = '';
     editColor.value = themePaperColor.value;
     editColorTouched.value = false;
     setStableSaveStatus();
@@ -219,6 +226,7 @@ async function openSheet(next: 'open' | 'create', pickId?: string | null) {
 }
 
 async function closeSheet() {
+  await flushPendingSave();
   const sequence = ++sheetSequence;
   sheetVisible.value = false;
   await wait(SHEET_LEAVE_MS);
@@ -227,7 +235,7 @@ async function closeSheet() {
   await goState('idle');
 }
 
-// Re-applies the current pose after task data changes so the OS window always
+// Re-applies the current pose after note data changes so the OS window always
 // encloses the rendered tab stack and action capsule.
 async function syncCurrentDockGeometry() {
   const a = anchor.value ?? (await refreshAnchor());
@@ -248,18 +256,12 @@ function armCollapse() {
   }, OPEN_IDLE_MS);
 }
 
-function pokeClock() {
-  now.value = new Date();
-}
-
 function handlePointerEnter() {
-  pokeClock();
   // No hover-to-open: the color dock is always present. Just keep an open sheet alive.
   if (state.value !== 'idle') armCollapse();
 }
 
 function handlePointerMove() {
-  pokeClock();
   if (state.value !== 'idle') armCollapse();
 }
 
@@ -267,18 +269,21 @@ function handlePointerLeave() {
   if (state.value !== 'idle') armCollapse();
 }
 
-function openTask(t: Todo) {
-  if (state.value === 'open' && activeId.value === t.id) {
+function openNote(n: Note) {
+  if (state.value === 'open' && activeId.value === n.id) {
     void closeSheet();
     return;
   }
 
   if (state.value === 'open') {
-    void goState('open', t.id);
+    void (async () => {
+      await flushPendingSave();
+      await goState('open', n.id);
+    })();
     return;
   }
 
-  void openSheet('open', t.id);
+  void openSheet('open', n.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -310,20 +315,37 @@ function showRecentSaveStatus() {
   }, SAVED_NOTICE_MS);
 }
 
+// Write the current draft into the note object and persist. Kept in one place so
+// closing/switching can flush a pending debounce without losing edits.
+async function commitDraft(note: Note) {
+  note.title = editTitle.value.trim() || '无标题便笺';
+  note.content = editContent.value;
+  note.color = editColor.value;
+  note.updatedAt = new Date().toISOString();
+  await saveNotes();
+  emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
+}
+
+async function flushPendingSave() {
+  if (!saveDebounceTimer) return;
+  clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = undefined;
+  const note = active.value;
+  if (state.value !== 'open' || !note) return;
+  await commitDraft(note);
+}
+
 function triggerAutoSave() {
   if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
   saveStatusResetTimer = undefined;
   saveStatusText.value = '保存中…';
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(async () => {
+    saveDebounceTimer = undefined;
     const note = active.value;
     if (state.value !== 'open' || !note) return;
 
-    note.title = editTitle.value.trim() || '无标题便笺';
-    note.description = editDescription.value;
-    note.color = editColor.value;
-    await saveTodos();
-    emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
+    await commitDraft(note);
 
     if (state.value === 'open' && active.value?.id === note.id) {
       showRecentSaveStatus();
@@ -355,57 +377,96 @@ async function saveNewNote() {
   const title = editTitle.value.trim();
   if (!title) return;
 
-  const id = Date.now().toString();
-  const d = new Date();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-
-  const newTodo: Todo = {
-    id,
+  const nowIso = new Date().toISOString();
+  const newNote: Note = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title,
-    description: editDescription.value.trim() || undefined,
+    content: editContent.value,
     color: editColor.value,
-    completed: false,
-    startTime: d.toISOString(),
-    timeText: `${hh}:${min}`,
+    pinned: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
-  todos.value.unshift(newTodo);
-  await saveTodos();
+  notes.value.unshift(newNote);
+  await saveNotes();
 
-  emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
-  activeId.value = id;
-  transition('open', id);
+  emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
+  activeId.value = newNote.id;
+  transition('open', newNote.id);
 }
 
-async function toggleDone(t: Todo, event?: Event) {
-  if (event) event.stopPropagation();
-  const completed = !t.completed;
-  t.completed = completed;
-  if (completed) t.completedAt = toYYYYMMDD(new Date());
-  else delete t.completedAt;
-  await saveTodos();
-  loadFromDisk(false).catch(() => {});
-  emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
+async function togglePin(n: Note) {
+  n.pinned = !n.pinned;
+  await saveNotes();
+  emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
+  await loadFromDisk(false);
   armCollapse();
 }
 
-async function deleteTask(t: Todo) {
+
+async function deleteNote(n: Note) {
   const sequence = ++sheetSequence;
   sheetVisible.value = false;
   await wait(SHEET_LEAVE_MS);
   if (sequence !== sheetSequence) return;
 
-  todos.value = todos.value.filter((item) => item.id !== t.id);
-  await saveTodos();
-  emit(EVENTS.todosChanged, { source: 'sticky' }).catch(() => {});
+  notes.value = notes.value.filter((item) => item.id !== n.id);
+  await saveNotes();
+  emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
   activeId.value = null;
   await goState('idle');
+  await loadFromDisk(false);
 }
 
-function openInApp(taskId?: string) {
-  if (!taskId) return;
-  emit(EVENTS.jumpToTask, { taskId }).catch(() => {});
+// Turn the note into a real todo. The note is kept and linked via convertedTodoId.
+async function convertToTodo(n: Note) {
+  if (n.convertedTodoId) return;
+
+  const now = new Date();
+  let todos: Todo[] = [];
+  try {
+    const data: string = await invoke('load_todos');
+    todos = JSON.parse(data);
+  } catch (e) {
+    console.error('Failed to load todos before conversion:', e);
+    return;
+  }
+
+  const newTodo: Todo = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: n.title || '无标题便笺',
+    description: (n.content || '').trim() || undefined,
+    completed: false,
+    startTime: now.toISOString(),
+    timeText: formatLocalTimeHHmm(now),
+  };
+
+  todos.push(newTodo);
+  try {
+    await invoke('save_todos', { data: JSON.stringify(todos) });
+    emit(EVENTS.todosChanged, { source: 'sticky' } as TodosChangedPayload).catch(() => {});
+  } catch (e) {
+    console.error('Failed to save converted todo:', e);
+    return;
+  }
+
+  n.convertedTodoId = newTodo.id;
+  n.convertedAt = now.toISOString();
+  n.updatedAt = now.toISOString();
+  await saveNotes();
+  emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
+  showRecentSaveStatus();
+}
+
+function openNoteInApp(noteId?: string) {
+  if (!noteId) return;
+  emit(EVENTS.jumpToNote, { noteId }).catch(() => {});
+}
+
+function openTodoInApp(todoId?: string) {
+  if (!todoId) return;
+  emit(EVENTS.jumpToTask, { taskId: todoId }).catch(() => {});
 }
 
 function collapseDock() {
@@ -427,25 +488,22 @@ function handleGlobalKeydown(e: KeyboardEvent) {
 // ---------------------------------------------------------------------------
 // Persistence
 // ---------------------------------------------------------------------------
-const saveTodos = async () => {
+const saveNotes = async () => {
   try {
-    await invoke('save_todos', { data: JSON.stringify(todos.value) });
+    await invoke('save_notes', { data: JSON.stringify(notes.value) });
   } catch (e) {
-    console.error('Failed to save todos:', e);
+    console.error('Failed to save notes:', e);
   }
 };
 
 const loadFromDisk = async (first = false) => {
-  pokeClock();
   let geometryAlreadyUpdated = false;
   try {
-    const data: string = await invoke('load_todos');
-    const parsed: Todo[] = JSON.parse(data);
-    todos.value = parsed;
+    const data: string = await invoke('load_notes');
+    const parsed: Note[] = JSON.parse(data);
+    notes.value = parsed;
 
-    const activeStillVisible = parsed.some(
-      (t) => t.id === activeId.value && isDockVisible(t),
-    );
+    const activeStillVisible = parsed.some((n) => n.id === activeId.value);
     if (activeId.value && !activeStillVisible) {
       activeId.value = null;
       if (state.value === 'open') {
@@ -454,7 +512,7 @@ const loadFromDisk = async (first = false) => {
       }
     }
   } catch (e) {
-    console.error('Failed to load todos from disk in sticky:', e);
+    console.error('Failed to load notes from disk in sticky:', e);
   } finally {
     if (first) loading.value = false;
     if (!geometryAlreadyUpdated) {
@@ -480,8 +538,8 @@ onMounted(async () => {
   await loadFromDisk(true);
 
   try {
-    unlistenTodos = await listen<TodosChangedPayload>(
-      EVENTS.todosChanged,
+    unlistenNotes = await listen<NotesChangedPayload>(
+      EVENTS.notesChanged,
       (ev) => {
         const p = ev?.payload;
         if (!p || p.source === 'sticky') return;
@@ -489,7 +547,7 @@ onMounted(async () => {
       },
     );
   } catch (e) {
-    console.warn('Failed to listen todos-changed:', e);
+    console.warn('Failed to listen notes-changed:', e);
   }
 
   try {
@@ -520,7 +578,7 @@ onUnmounted(() => {
   if (idleTimer) clearTimeout(idleTimer);
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   if (saveStatusResetTimer) clearTimeout(saveStatusResetTimer);
-  if (unlistenTodos) unlistenTodos();
+  if (unlistenNotes) unlistenNotes();
   if (unlistenTheme) unlistenTheme();
   if (unlistenCollapse) unlistenCollapse();
 });
@@ -537,15 +595,16 @@ onUnmounted(() => {
     <aside class="dock-col" :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleTaskRows.length === 0, emptyCreate: state === 'create' && visibleTaskRows.length === 0 }">
       <div v-if="state !== 'collapsed'" class="dock-list">
         <button
-          v-for="t in visibleTaskRows"
-          :key="t.id"
+          v-for="n in visibleTaskRows"
+          :key="n.id"
           class="dock-tab"
-          :class="{ done: t.completed, active: state === 'open' && activeId === t.id }"
-          :style="{ backgroundColor: getRowTheme(t).bg }"
-          :title="t.title"
-          @click="openTask(t)"
+          :class="{ active: state === 'open' && activeId === n.id, pinned: n.pinned }"
+          :style="{ backgroundColor: getRowTheme(n).bg }"
+          :title="n.pinned ? `${n.title}（置顶）` : n.title"
+          @click="openNote(n)"
         >
-          <span class="dock-tab-title">{{ t.title || '便笺' }}</span>
+          <span v-if="n.pinned" class="dock-tab-pin" aria-hidden="true"></span>
+          <span class="dock-tab-title">{{ n.title || '便笺' }}</span>
         </button>
 
         <button
@@ -555,7 +614,7 @@ onUnmounted(() => {
           :style="{ backgroundColor: getPaperTheme(themePaperColor).bg }"
           :title="`还有 ${overflowCount} 个便笺`"
           :aria-label="`还有 ${overflowCount} 个便笺，点击在主界面查看`"
-          @click="openInApp(overflowTargetId)"
+          @click="openNoteInApp(overflowTargetId)"
         >
           <span class="dock-overflow-count">+{{ overflowCount }}</span>
         </button>
@@ -565,13 +624,13 @@ onUnmounted(() => {
         class="dock-actions"
         :class="{ collapsed: state === 'collapsed', compact: state === 'idle' && visibleTaskRows.length === 0, emptyCreate: state === 'create' && visibleTaskRows.length === 0 }"
         role="group"
-        aria-label="便签操作"
+        aria-label="便笺操作"
       >
         <button
           v-if="state === 'collapsed'"
           class="dock-expand-btn"
-          aria-label="展开便签栏"
-          title="展开便签栏"
+          aria-label="展开便笺栏"
+          title="展开便笺栏"
           @click="expandDock"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -597,8 +656,8 @@ onUnmounted(() => {
           <!-- Collapse action -->
           <button
             class="dock-collapse-btn"
-            aria-label="收起便签栏"
-            title="收起便签栏 (保留边缘展开条)"
+            aria-label="收起便笺栏"
+            title="收起便笺栏 (保留边缘展开条)"
             @click="collapseDock"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
@@ -609,7 +668,7 @@ onUnmounted(() => {
       </div>
     </aside>
 
-    <!-- Note paper sheet: smoothly slides out and unfolds to the left of the dock column -->
+    <!-- Note paper sheet -->
     <Transition name="noty-fade-slide">
       <section
         v-if="sheetVisible && state === 'open' && active"
@@ -631,8 +690,9 @@ onUnmounted(() => {
                   @input="triggerAutoSave"
                 />
                 <div class="noty-title-meta">
+                  <span class="noty-note-time" v-if="formatUpdated(active)">{{ formatUpdated(active) }}</span>
                   <span class="noty-saved-status" aria-live="polite">{{ saveStatusText }}</span>
-                  <button class="noty-icon-btn" @click="openInApp(active.id)" title="在应用中打开" aria-label="在应用中打开">
+                  <button class="noty-icon-btn" @click="openNoteInApp(active.id)" title="在主界面打开" aria-label="在主界面打开">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                       <polyline points="15 3 21 3 21 9"></polyline>
@@ -642,10 +702,10 @@ onUnmounted(() => {
                 </div>
               </div>
               <textarea
-                v-model="editDescription"
+                v-model="editContent"
                 class="noty-body-textarea"
-                placeholder="在此写下内容，支持多行与便笺便条..."
-                aria-label="便笺详情"
+                placeholder="在此写下内容，支持多行..."
+                aria-label="便笺内容"
                 @input="triggerAutoSave"
               ></textarea>
             </div>
@@ -673,10 +733,25 @@ onUnmounted(() => {
               </div>
 
               <div class="noty-action-pills">
-                <button class="pill-btn" @click="toggleDone(active)">
-                  {{ active.completed ? '取消完成' : '标记完成' }}
+                <button class="pill-btn" @click="togglePin(active)">
+                  {{ active.pinned ? '取消置顶' : '置顶' }}
                 </button>
-                <button class="pill-btn pill-delete" @click="deleteTask(active)">
+                <button
+                  v-if="!active.convertedTodoId"
+                  class="pill-btn"
+                  @click="convertToTodo(active)"
+                >
+                  转为待办
+                </button>
+                <button
+                  v-else
+                  class="pill-btn"
+                  @click="openTodoInApp(active.convertedTodoId)"
+                >
+                  打开待办
+                </button>
+
+                <button class="pill-btn pill-delete" @click="deleteNote(active)">
                   删除
                 </button>
                 <button class="pill-btn" @click="closeSheet">
@@ -705,15 +780,15 @@ onUnmounted(() => {
                   class="noty-title-input"
                   placeholder="便笺标题..."
                   aria-label="便笺标题"
-                  @keyup.enter="descTextareaRef?.focus()"
+                  @keyup.enter="contentTextareaRef?.focus()"
                 />
               </div>
               <textarea
-                ref="descTextareaRef"
-                v-model="editDescription"
+                ref="contentTextareaRef"
+                v-model="editContent"
                 class="noty-body-textarea"
-                placeholder="记录便笺详情..."
-                aria-label="便笺详情"
+                placeholder="记录想法、资料或临时信息..."
+                aria-label="便笺内容"
               ></textarea>
             </div>
 

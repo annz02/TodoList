@@ -87,7 +87,7 @@ onUnmounted(() => {
         @click.stop="toggleSticky"
         class="sticky-toggle-btn"
         :class="{ active: isStickyVisible }"
-        :title="isStickyVisible ? '点击隐藏桌面悬浮便签栏' : '点击显示桌面悬浮便签栏'"
+        :title="isStickyVisible ? '点击隐藏桌面便笺栏' : '点击显示桌面便笺栏'"
         tabindex="-1"
       >
         <svg class="sticky-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -95,7 +95,7 @@ onUnmounted(() => {
           <line x1="9" y1="7" x2="15" y2="7"></line>
           <line x1="9" y1="12" x2="15" y2="12"></line>
         </svg>
-        <span class="sticky-btn-text">桌面便签</span>
+        <span class="sticky-btn-text">桌面便笺</span>
         <span class="sticky-dot" :class="{ on: isStickyVisible }"></span>
       </button>
 

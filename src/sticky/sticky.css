@@ -598,3 +598,32 @@ body {
   transform: none;
   box-shadow: none;
 }
+/* ---- Notes: pinned indicator + compact metadata + wrapped action row ------ */
+.dock-tab-pin {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.noty-note-time {
+  font-size: 11px;
+  opacity: 0.55;
+  white-space: nowrap;
+}
+
+/* Six bottom actions + color chips need a second row inside the fixed sheet. */
+.noty-bottom-bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.noty-action-pills {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 4px;
+}

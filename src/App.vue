@@ -3,10 +3,10 @@ import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { Todo } from './types';
+import type { Todo, Note } from './types';
 import { useTheme } from './composables/useTheme';
 import { toYYYYMMDD, isTodayTask } from './utils/date';
-import { EVENTS, type JumpToTaskPayload, type TodosChangedPayload } from './events';
+import { EVENTS, type JumpToTaskPayload, type JumpToNotePayload, type TodosChangedPayload, type NotesChangedPayload } from './events';
 import TitleBar from './components/TitleBar.vue';
 import Sidebar from './components/Sidebar.vue';
 import SettingsModal from './components/SettingsModal.vue';
@@ -14,6 +14,7 @@ import TaskItem from './components/TaskItem.vue';
 import InlineTaskCard from './components/InlineTaskCard.vue';
 import CalendarView from './components/CalendarView.vue';
 import AIChatView from './components/AIChatView.vue';
+import NotesView from './components/NotesView.vue';
 import UpdateModal from './components/UpdateModal.vue';
 import ChangelogModal from './components/ChangelogModal.vue';
 import { useUpdate } from './composables/useUpdate';
@@ -26,8 +27,11 @@ const showChangelogModal = ref(false);
 let unlistenUpdate: (() => void) | null = null;
 let unlistenTodos: (() => void) | null = null;
 let unlistenJump: (() => void) | null = null;
+let unlistenNotes: (() => void) | null = null;
+let unlistenJumpNote: (() => void) | null = null;
 
 const todos = ref<Todo[]>([]);
+const notes = ref<Note[]>([]);
 const nowRef = ref(new Date());
 const showInlineCreate = ref(false);
 const searchQuery = ref('');
@@ -68,7 +72,7 @@ const loadTodos = async () => {
 const saveTodos = async () => {
   try {
     await invoke('save_todos', { data: JSON.stringify(todos.value) });
-    // Notify any open sticky-note windows to refresh from the shared file.
+    // Notify other windows so they re-read the shared file.
     const payload: TodosChangedPayload = { source: 'main' };
     emit(EVENTS.todosChanged, payload).catch(() => {});
   } catch (e) {
@@ -81,6 +85,86 @@ const saveTodos = async () => {
 const handleTodosChanged = (payload: TodosChangedPayload | null) => {
   if (payload && payload.source === 'main') return;
   loadTodos();
+};
+
+// ---------------------------------------------------------------------------
+// Notes: independent store (notes.json), never mixed into todos/calendar.
+// ---------------------------------------------------------------------------
+const loadNotes = async () => {
+  try {
+    const data: string = await invoke('load_notes');
+    notes.value = JSON.parse(data);
+  } catch (e) {
+    console.error('Failed to load notes:', e);
+    notes.value = [];
+  }
+};
+
+const saveNotes = async () => {
+  try {
+    await invoke('save_notes', { data: JSON.stringify(notes.value) });
+    const payload: NotesChangedPayload = { source: 'main' };
+    emit(EVENTS.notesChanged, payload).catch(() => {});
+  } catch (e) {
+    console.error('Failed to save notes:', e);
+  }
+};
+
+const handleNotesChanged = (payload: NotesChangedPayload | null) => {
+  if (payload && payload.source === 'main') return;
+  loadNotes();
+};
+
+const notesCount = computed(() => notes.value.length);
+const noteCreateRequested = ref(false);
+const highlightNoteId = ref<string | null>(null);
+
+const handleAddNoteClick = () => {
+  if (activeCategory.value !== 'notes') activeCategory.value = 'notes';
+  noteCreateRequested.value = true;
+};
+
+const handleSaveNote = (note: Note) => {
+  const index = notes.value.findIndex((n) => n.id === note.id);
+  if (index !== -1) {
+    notes.value[index] = note;
+  } else {
+    notes.value.unshift(note);
+  }
+  saveNotes();
+};
+
+const handleDeleteNote = (id: string) => {
+  notes.value = notes.value.filter((n) => n.id !== id);
+  if (highlightNoteId.value === id) highlightNoteId.value = null;
+  saveNotes();
+};
+
+// A note converted into a todo keeps its own record; `convertedTodoId` links them.
+const handleConvertNoteToTodo = (note: Note) => {
+  if (note.convertedTodoId) return;
+  const now = new Date();
+  const newTask: Todo = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: note.title || '无标题便笺',
+    description: note.content?.trim() || undefined,
+    completed: false,
+    startTime: now.toISOString(),
+    timeText: formatTimeText(undefined, now.toISOString()),
+  };
+  todos.value.push(newTask);
+  saveTodos();
+
+  const index = notes.value.findIndex((n) => n.id === note.id);
+  if (index !== -1) {
+    notes.value[index] = {
+      ...notes.value[index],
+      convertedTodoId: newTask.id,
+      convertedAt: now.toISOString(),
+    };
+    saveNotes();
+  }
+  selectedTaskId.value = newTask.id;
 };
 
 // Bring this window to the front (it may be minimized / behind other apps).
@@ -101,7 +185,7 @@ const handleJumpToTask = async (payload: JumpToTaskPayload) => {
   const task = todos.value.find(t => t.id === taskId);
   if (!task) return;
 
-  // Switch to the today list (where sticky tasks live) and select the target.
+  // Switch to the today list and select the target.
   activeCategory.value = 'today';
   searchQuery.value = '';
   selectedTaskId.value = taskId;
@@ -118,9 +202,22 @@ const handleJumpToTask = async (payload: JumpToTaskPayload) => {
   await bringToFront();
 };
 
+const handleJumpToNote = async (payload: JumpToNotePayload) => {
+  const noteId = payload?.noteId;
+  if (!noteId) return;
+
+  activeCategory.value = 'notes';
+  searchQuery.value = '';
+  highlightNoteId.value = null;
+  await nextTick();
+  highlightNoteId.value = noteId;
+  await bringToFront();
+};
+
 
 onMounted(async () => {
   loadTodos();
+  loadNotes();
   initTheme();
 
   // Startup auto check for updates if enabled
@@ -163,6 +260,23 @@ onMounted(async () => {
     console.warn('Failed to listen jump-to-task:', e);
   }
 
+  try {
+    unlistenNotes = await listen<NotesChangedPayload>(
+      EVENTS.notesChanged,
+      ev => handleNotesChanged(ev?.payload ?? null)
+    );
+  } catch (e) {
+    console.warn('Failed to listen notes-changed:', e);
+  }
+  try {
+    unlistenJumpNote = await listen<JumpToNotePayload>(
+      EVENTS.jumpToNote,
+      ev => handleJumpToNote(ev?.payload as JumpToNotePayload)
+    );
+  } catch (e) {
+    console.warn('Failed to listen jump-to-note:', e);
+  }
+
   window.addEventListener('focus', syncCurrentTime);
   document.addEventListener('visibilitychange', syncCurrentTime);
 
@@ -182,7 +296,8 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
   
   if (key === 'n') {
     e.preventDefault();
-    handleAddTaskClick();
+    if (activeCategory.value === 'notes') handleAddNoteClick();
+    else handleAddTaskClick();
   } else if (key === 's') {
     e.preventDefault();
     window.dispatchEvent(new CustomEvent('app-save-shortcut'));
@@ -214,6 +329,8 @@ onUnmounted(() => {
   if (unlistenUpdate) unlistenUpdate();
   if (unlistenTodos) unlistenTodos();
   if (unlistenJump) unlistenJump();
+  if (unlistenNotes) unlistenNotes();
+  if (unlistenJumpNote) unlistenJumpNote();
   window.removeEventListener('focus', syncCurrentTime);
   document.removeEventListener('visibilitychange', syncCurrentTime);
   window.removeEventListener('keydown', handleGlobalKeydown);
@@ -371,6 +488,9 @@ const headerSubTitle = computed(() => {
   }
   if (activeCategory.value === 'ai-chat') {
     return '';
+  }
+  if (activeCategory.value === 'notes') {
+    return '随手记下想法与资料，需要动手时再转为待办';
   }
   return currentDate.value;
 });
@@ -652,6 +772,7 @@ const handleUpdateTaskFromAI = (data: {
         :todayCount="todayCount"
         :completedCount="completedCount"
         :allCount="allCount"
+        :notesCount="notesCount"
         @open-settings="handleOpenSettings('general')"
       />
 
@@ -661,7 +782,7 @@ const handleUpdateTaskFromAI = (data: {
           <div class="header-left">
             <div>
               <h1>
-                {{ activeCategory === 'today' ? '今天' : activeCategory === 'completed' ? '已完成' : activeCategory === 'calendar' ? '日历视图' : activeCategory === 'ai-chat' ? 'AI 助手' : '全部任务' }}
+                {{ activeCategory === 'today' ? '今天' : activeCategory === 'completed' ? '已完成' : activeCategory === 'calendar' ? '日历视图' : activeCategory === 'ai-chat' ? 'AI 助手' : activeCategory === 'notes' ? '便笺' : '全部任务' }}
               </h1>
               <div class="date" v-if="headerSubTitle">{{ headerSubTitle }}</div>
             </div>
@@ -669,11 +790,11 @@ const handleUpdateTaskFromAI = (data: {
           <div class="header-right" v-if="activeCategory !== 'ai-chat'">
             <div class="search-box">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-              <input type="text" placeholder="搜索任务..." v-model="searchQuery">
+              <input type="text" :placeholder="activeCategory === 'notes' ? '搜索便笺...' : '搜索任务...'" v-model="searchQuery">
             </div>
-            <button class="new-task-btn" @click="() => handleAddTaskClick()">
+            <button class="new-task-btn" @click="activeCategory === 'notes' ? handleAddNoteClick() : handleAddTaskClick()">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-              添加任务
+              {{ activeCategory === 'notes' ? '新建便笺' : '添加任务' }}
             </button>
           </div>
         </header>
@@ -708,6 +829,18 @@ const handleUpdateTaskFromAI = (data: {
       />
     </div>
 
+    <NotesView
+      v-else-if="activeCategory === 'notes'"
+      :notes="notes"
+      :searchQuery="searchQuery"
+      :highlightNoteId="highlightNoteId"
+      :createRequested="noteCreateRequested"
+      @save="handleSaveNote"
+      @delete="handleDeleteNote"
+      @convert="handleConvertNoteToTodo"
+      @open-todo="(id) => handleJumpToTask({ taskId: id })"
+      @create-consumed="noteCreateRequested = false"
+    />
     <div v-else class="task-list">
       <!-- Create Card Section when active -->
       <div v-if="showInlineCreate && activeCategory !== 'completed'" class="category-group-section create-section">

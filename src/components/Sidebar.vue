@@ -4,6 +4,7 @@ defineProps<{
   todayCount: number;
   completedCount: number;
   allCount: number;
+  notesCount?: number;
   calendarCount?: number;
 }>();
 
@@ -59,6 +60,18 @@ const emit = defineEmits<{
           全部任务
         </div>
         <span class="badge">{{ allCount }}</span>
+      </div>
+      <div class="menu-item" :class="{active: activeCategory === 'notes'}" @click="emit('update:activeCategory', 'notes')">
+        <div class="left">
+          <svg class="menu-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l6-6V5a2 2 0 0 0-2-2Z"></path>
+            <path d="M14 21v-4a2 2 0 0 1 2-2h4"></path>
+            <path d="M8 8h7"></path>
+            <path d="M8 12h5"></path>
+          </svg>
+          便笺
+        </div>
+        <span class="badge">{{ notesCount ?? 0 }}</span>
       </div>
       <div class="menu-item" :class="{active: activeCategory === 'calendar'}" @click="emit('update:activeCategory', 'calendar')">
         <div class="left">
