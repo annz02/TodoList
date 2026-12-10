@@ -549,12 +549,12 @@ body {
 }
 
 .noty-action-pills {
-  --noty-pill-bg: color-mix(in srgb, var(--primary-color, #10b981) 12%, rgba(255, 255, 255, 0.46));
-  --noty-pill-bg-hover: color-mix(in srgb, var(--primary-color, #10b981) 22%, rgba(255, 255, 255, 0.52));
-  --noty-pill-border: color-mix(in srgb, var(--primary-color, #10b981) 24%, transparent);
-  --noty-pill-border-hover: color-mix(in srgb, var(--primary-color, #10b981) 42%, transparent);
-  --noty-pill-text: color-mix(in srgb, var(--primary-color, #10b981) 42%, #17201b);
-  --noty-pill-shadow: 0 3px 8px color-mix(in srgb, var(--primary-color, #10b981) 20%, transparent);
+  --noty-pill-bg: color-mix(in srgb, var(--noty-accent, #10b981) 12%, rgba(255, 255, 255, 0.46));
+  --noty-pill-bg-hover: color-mix(in srgb, var(--noty-accent, #10b981) 22%, rgba(255, 255, 255, 0.52));
+  --noty-pill-border: color-mix(in srgb, var(--noty-accent, #10b981) 24%, transparent);
+  --noty-pill-border-hover: color-mix(in srgb, var(--noty-accent, #10b981) 42%, transparent);
+  --noty-pill-text: color-mix(in srgb, var(--noty-accent, #10b981) 42%, #17201b);
+  --noty-pill-shadow: 0 3px 8px color-mix(in srgb, var(--noty-accent, #10b981) 20%, transparent);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -584,11 +584,11 @@ body {
 
 .pill-btn:active:not(:disabled) {
   transform: translateY(0);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--primary-color, #10b981) 18%, transparent);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--noty-accent, #10b981) 18%, transparent);
 }
 
 .pill-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--primary-color, #10b981) 58%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--noty-accent, #10b981) 58%, transparent);
   outline-offset: 2px;
 }
 

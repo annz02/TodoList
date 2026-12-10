@@ -128,6 +128,8 @@ function paperStyle(theme: PaperTheme): StyleValue {
   return {
     backgroundColor: theme.bg,
     color: '#1E293B',
+    // Buttons inside the paper follow the note's own color, not the app theme.
+    '--noty-accent': theme.chip,
   };
 }
 
