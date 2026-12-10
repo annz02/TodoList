@@ -440,8 +440,11 @@ const handleCreateTaskFromAI = (data: {
   dueDate?: string;
   startTime?: string;
   priority?: any;
+  gitUrl?: string;
+  noTimeConfirmed?: boolean;
 }) => {
-  const finalStartTime = (data.startTime || '').trim() || getCurrentNowISO();
+  const providedStartTime = (data.startTime || '').trim();
+  const finalStartTime = providedStartTime || (data.noTimeConfirmed ? undefined : getCurrentNowISO());
   const newTask: Todo = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title: data.title,
@@ -452,6 +455,7 @@ const handleCreateTaskFromAI = (data: {
     dueDate: data.dueDate || undefined,
     timeText: formatTimeText(data.dueDate, finalStartTime),
     priority: normalizePriority(data.priority),
+    gitUrl: data.gitUrl?.trim() || undefined,
   };
   todos.value.push(newTask);
   saveTodos();
@@ -466,11 +470,14 @@ const handleBatchCreateTasksFromAI = (
     dueDate?: string;
     startTime?: string;
     priority?: any;
+    gitUrl?: string;
+    noTimeConfirmed?: boolean;
   }>
 ) => {
   const createdList: Todo[] = [];
   tasks.forEach((data, index) => {
-    const finalStartTime = (data.startTime || '').trim() || getCurrentNowISO();
+    const providedStartTime = (data.startTime || '').trim();
+    const finalStartTime = providedStartTime || (data.noTimeConfirmed ? undefined : getCurrentNowISO());
     const newTask: Todo = {
       id: `${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`,
       title: data.title,
@@ -481,6 +488,7 @@ const handleBatchCreateTasksFromAI = (
       dueDate: data.dueDate || undefined,
       timeText: formatTimeText(data.dueDate, finalStartTime),
       priority: normalizePriority(data.priority),
+      gitUrl: data.gitUrl?.trim() || undefined,
     };
     todos.value.push(newTask);
     createdList.push(newTask);
@@ -602,6 +610,7 @@ const handleUpdateTaskFromAI = (data: {
   newStartTime?: string;
   newPriority?: any;
   newDescription?: string;
+  newGitUrl?: string;
 }): Todo | null => {
   const index = findTaskIndexByAI(data.taskTitleOrId);
   if (index !== -1) {
@@ -622,6 +631,9 @@ const handleUpdateTaskFromAI = (data: {
     }
     if (data.newDescription !== undefined) {
       task.description = data.newDescription.trim() || undefined;
+    }
+    if (data.newGitUrl !== undefined) {
+      task.gitUrl = data.newGitUrl.trim() || undefined;
     }
     saveTodos();
     return task;
