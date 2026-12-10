@@ -565,6 +565,7 @@ pub fn run() {
         .expect("bundle icon should be set for the tray");
       let _tray = TrayIconBuilder::with_id("sticky-tray")
         .icon(tray_icon)
+        .tooltip("Todolist")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
