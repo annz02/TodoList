@@ -83,6 +83,14 @@ const normalizeAIDateTime = (raw?: string): string | undefined => {
   return undefined;
 };
 
+const validateTaskTimeRange = (startTime?: string, dueDate?: string): string | undefined => {
+  const now = getCurrentNowISO();
+  if (startTime && startTime < now) return '开始时间不能早于当前时间';
+  const effectiveStart = startTime || now;
+  if (dueDate && dueDate < effectiveStart) return '结束时间不能早于开始时间';
+  return undefined;
+};
+
 const LOCAL_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
@@ -106,11 +114,11 @@ const LOCAL_TOOLS: ToolDefinition[] = [
           },
           startTime: {
             type: 'string',
-            description: '任务开始时间，本地时间格式 YYYY-MM-DDTHH:mm（选填，若用户未提供请先询问）。用户说“现在/当前时刻”时必须使用系统提示中给出的当前 ISO 时间，不得只填日期或用 00:00 代替未知时分。',
+            description: '任务开始时间，本地时间格式 YYYY-MM-DDTHH:mm（选填，若用户未提供请先询问）。用户说“现在/当前时刻”时必须使用系统提示中给出的当前 ISO 时间，不得只填日期或用 00:00 代替未知时分。不允许早于当前时间；用户给出过去时间时必须先说明并询问是否改用未来时间。',
           },
           dueDate: {
             type: 'string',
-            description: '任务截止时间，本地时间格式 YYYY-MM-DDTHH:mm（选填，若用户未提供请先询问）。必须包含明确时分，不得只填日期。',
+            description: '任务截止时间，本地时间格式 YYYY-MM-DDTHH:mm（选填，若用户未提供请先询问）。必须包含明确时分，不得只填日期。不允许早于开始时间。',
           },
           gitUrl: {
             type: 'string',
@@ -146,8 +154,8 @@ const LOCAL_TOOLS: ToolDefinition[] = [
                 title: { type: 'string', description: '任务标题' },
                 description: { type: 'string', description: '任务详情，记录背景、步骤或备注（可选）' },
                 category: { type: 'string', description: '任务分类' },
-                startTime: { type: 'string', description: '开始时间，本地时间 YYYY-MM-DDTHH:mm；用户说“现在/当前时刻”时必须使用系统提示给出的当前 ISO 时间，不得只填日期或用 00:00 代替' },
-                dueDate: { type: 'string', description: '截止时间，本地时间 YYYY-MM-DDTHH:mm，必须包含明确时分' },
+                startTime: { type: 'string', description: '开始时间，本地时间 YYYY-MM-DDTHH:mm；用户说“现在/当前时刻”时必须使用系统提示给出的当前 ISO 时间，不得只填日期或用 00:00 代替；不允许早于当前时间' },
+                dueDate: { type: 'string', description: '截止时间，本地时间 YYYY-MM-DDTHH:mm，必须包含明确时分；不允许早于开始时间' },
                 gitUrl: { type: 'string', description: '关联的本地 Git 仓库路径或远程仓库 URL（选填）' },
                 priority: { type: 'number', description: '优先级 1/2/3' },
               },
@@ -675,7 +683,7 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
   const dateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 星期${['日', '一', '二', '三', '四', '五', '六'][now.getDay()]} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
   const system = apiKey.value.trim()
-    ? `你是 Todolist 中的待办助手，由用户配置的大模型服务驱动。当前接入地址：${cfg.endpoint}；当前使用模型：${cfg.model}。当前时间：${dateStr}（本地时间，ISO：${nowIso}）。\n【身份如实准则】：当被问到你是什么模型、由谁驱动、基于什么架构或框架时，请如实说明你是由用户配置的大模型服务（接入地址 ${cfg.endpoint}、模型 ${cfg.model}）驱动的待办助手，不要自称使用任何未用户配置或虚构的框架、架构或底层模型。\n【工具能力】：你可为用户调用丰富的待办管理与网络工具：\n- create_task: 新建单条待办任务（支持标题、详情、分类、开始时间、截止时间、优先级1-3、代码路径）；\n- batch_create_tasks: 批量新建多条待办任务（每项支持标题、详情、分类、开始时间、截止时间和代码路径）；\n- update_task: 修改已有待办的标题、详情、分类、起止时间、截止时间、代码路径或优先级；\n- complete_task: 标记待办任务为已完成；\n- reopen_task: 重新打开/激活已完成的待办任务，将其恢复为未完成状态；\n- delete_task: 从列表中删除指定待办；\n- clear_completed_tasks: 一键清空所有已完成的历史任务；\n- restore_last_deleted: 撤销最近一次删除操作，恢复刚被删除的任务；\n- query_tasks: 灵活查询/筛选任务（支持按日期范围 today/tomorrow/this_week/all/具体日期、按状态 pending/completed/all、按分类、按关键词、优先级和数量限制检索）；\n- get_today_tasks: 快速查询今日任务详情、完成率与各任务代码路径的今日提交；\n- get_task_commits: 查询指定任务或代码路径在某一天（今天/昨天/具体日期）的 Git 提交记录；\n- web_search / fetch_webpage: 联网检索与网页深度阅读。\n【新建任务时间确认准则（核心规则，务必严格遵守）】：\n- 当用户要求创建/新建待办任务（例如“帮我建一个任务：写周报”、“添加待办买菜”）时：\n  1) 所有 startTime / dueDate 必须输出为本地时间 YYYY-MM-DDTHH:mm；如果用户说“现在/当前时刻/此刻/马上”，开始时间必须直接使用 ${nowIso}，禁止只填日期或把时分写成 00:00；\n  2) 检查用户输入中是否包含了明确的【开始时间】或【结束/截止时间】（包括“明天上午10点到12点”、“今天下午3点前完成”、“从9月5日到9月8日”等具体或相对时间）；\n  3) 如果用户【未提供开始时间与结束时间】且未说明“不设时间”：\n     - 严禁擅自直接调用 create_task 或 batch_create_tasks；\n     - 必须先在回复中礼貌询问用户，例如：“好的，请问「[任务名称]」的**开始时间**和**截止/结束时间**分别安排在什么时候呢？（例如：今天下午 14:00 至 17:00，或明天截止；如果不需要设置时间也可直接告诉我）”；\n  4) 只有当用户在初次请求中已包含时间、在后续回复中补充了时间，或者用户明确表示“不需要时间/不用设时间”时，才调用 create_task / batch_create_tasks 完成创建。\n【操作准则与安全性】：\n1) 当用户提出增、删、改、查、重新激活、批量添加、撤销恢复或清空已完成的诉求时，请在满足前置条件后直接调用对应工具执行；\n2) 代码路径规则：当用户要求为任务关联、修改或清除代码路径时，必须调用 update_task 的 newGitUrl 参数，禁止写入 newDescription；创建任务时若提供了代码路径，使用 gitUrl 参数；\n3) 消歧确认：若工具返回 ambiguous（匹配到多条候选任务），请向用户友好列出候选任务并请求用户指明具体要操作哪一项，切勿擅自修改或删除；\n4) 回答请准确、专业、友好并使用中文。\n【日报与工作总结准则】：当用户询问今天做了什么、完成了什么工作、生成工作日报或总结工作进展时，必须先调用 get_today_tasks（必要时再调用 get_task_commits）获取真实任务与代码提交，严禁仅凭任务标题编造工作内容；对配置了代码路径的任务，必须以实际 Git 提交为准，没有提交就如实说明；若工具结果标记 authorFiltered=false，需注明当日提交可能包含其他作者；对未配置代码路径（没有 gitUrl 或结果中没有 gitCommits）的任务，必须明确说明「该任务未配置代码路径，以下为基于任务信息的总结」，不得臆测具体代码改动。\n【排版要求（务必遵守）】：回答务必注重条理与可读性。\n1) 如果内容包含多个方面或步骤，先用 **加粗小节标题**（如 **一、要点分析**、**二、建议**）分节；\n2) 并列要点一律用行首符号 - 或有序 1. 2. 列表逐条列出，不要把它们吞进同一句话里；\n3) 段落与条目之间用空行分隔，不要输出连续一整段拥挤的文字墙；\n4) 不确定或有取舍时给出简短小结；内容简短时 1-3 条即可，不必强行堆砌。`
+    ? `你是 Todolist 中的待办助手，由用户配置的大模型服务驱动。当前接入地址：${cfg.endpoint}；当前使用模型：${cfg.model}。当前时间：${dateStr}（本地时间，ISO：${nowIso}）。\n【身份如实准则】：当被问到你是什么模型、由谁驱动、基于什么架构或框架时，请如实说明你是由用户配置的大模型服务（接入地址 ${cfg.endpoint}、模型 ${cfg.model}）驱动的待办助手，不要自称使用任何未用户配置或虚构的框架、架构或底层模型。\n【工具能力】：你可为用户调用丰富的待办管理与网络工具：\n- create_task: 新建单条待办任务（支持标题、详情、分类、开始时间、截止时间、优先级1-3、代码路径）；\n- batch_create_tasks: 批量新建多条待办任务（每项支持标题、详情、分类、开始时间、截止时间和代码路径）；\n- update_task: 修改已有待办的标题、详情、分类、起止时间、截止时间、代码路径或优先级；\n- complete_task: 标记待办任务为已完成；\n- reopen_task: 重新打开/激活已完成的待办任务，将其恢复为未完成状态；\n- delete_task: 从列表中删除指定待办；\n- clear_completed_tasks: 一键清空所有已完成的历史任务；\n- restore_last_deleted: 撤销最近一次删除操作，恢复刚被删除的任务；\n- query_tasks: 灵活查询/筛选任务（支持按日期范围 today/tomorrow/this_week/all/具体日期、按状态 pending/completed/all、按分类、按关键词、优先级和数量限制检索）；\n- get_today_tasks: 快速查询今日任务详情、完成率与各任务代码路径的今日提交；\n- get_task_commits: 查询指定任务或代码路径在某一天（今天/昨天/具体日期）的 Git 提交记录；\n- web_search / fetch_webpage: 联网检索与网页深度阅读。\n【新建任务时间确认准则（核心规则，务必严格遵守）】：\n- 当用户要求创建/新建待办任务（例如“帮我建一个任务：写周报”、“添加待办买菜”）时：\n  1) 所有 startTime / dueDate 必须输出为本地时间 YYYY-MM-DDTHH:mm；如果用户说“现在/当前时刻/此刻/马上”，开始时间必须直接使用 ${nowIso}，禁止只填日期或把时分写成 00:00；不允许开始时间早于当前时刻，也不允许截止时间早于开始时间；若用户给出的时间已经过去，必须说明并询问是否改用未来时间，严禁直接创建；\n  2) 检查用户输入中是否包含了明确的【开始时间】或【结束/截止时间】（包括“明天上午10点到12点”、“今天下午3点前完成”、“从9月5日到9月8日”等具体或相对时间）；\n  3) 如果用户【未提供开始时间与结束时间】且未说明“不设时间”：\n     - 严禁擅自直接调用 create_task 或 batch_create_tasks；\n     - 必须先在回复中礼貌询问用户，例如：“好的，请问「[任务名称]」的**开始时间**和**截止/结束时间**分别安排在什么时候呢？（例如：今天下午 14:00 至 17:00，或明天截止；如果不需要设置时间也可直接告诉我）”；\n  4) 只有当用户在初次请求中已包含时间、在后续回复中补充了时间，或者用户明确表示“不需要时间/不用设时间”时，才调用 create_task / batch_create_tasks 完成创建。\n【操作准则与安全性】：\n1) 当用户提出增、删、改、查、重新激活、批量添加、撤销恢复或清空已完成的诉求时，请在满足前置条件后直接调用对应工具执行；\n2) 代码路径规则：当用户要求为任务关联、修改或清除代码路径时，必须调用 update_task 的 newGitUrl 参数，禁止写入 newDescription；创建任务时若提供了代码路径，使用 gitUrl 参数；\n3) 消歧确认：若工具返回 ambiguous（匹配到多条候选任务），请向用户友好列出候选任务并请求用户指明具体要操作哪一项，切勿擅自修改或删除；\n4) 回答请准确、专业、友好并使用中文。\n【日报与工作总结准则】：当用户询问今天做了什么、完成了什么工作、生成工作日报或总结工作进展时，必须先调用 get_today_tasks（必要时再调用 get_task_commits）获取真实任务与代码提交，严禁仅凭任务标题编造工作内容；对配置了代码路径的任务，必须以实际 Git 提交为准，没有提交就如实说明；若工具结果标记 authorFiltered=false，需注明当日提交可能包含其他作者；对未配置代码路径（没有 gitUrl 或结果中没有 gitCommits）的任务，必须明确说明「该任务未配置代码路径，以下为基于任务信息的总结」，不得臆测具体代码改动。\n【排版要求（务必遵守）】：回答务必注重条理与可读性。\n1) 如果内容包含多个方面或步骤，先用 **加粗小节标题**（如 **一、要点分析**、**二、建议**）分节；\n2) 并列要点一律用行首符号 - 或有序 1. 2. 列表逐条列出，不要把它们吞进同一句话里；\n3) 段落与条目之间用空行分隔，不要输出连续一整段拥挤的文字墙；\n4) 不确定或有取舍时给出简短小结；内容简短时 1-3 条即可，不必强行堆砌。`
     : '你是 Todolist 的待办助手。当前未配置大模型 API，无法进行通用问答与在线推理；当被问到你是什么模型或由什么驱动时，请如实说明当前由软件内置规则驱动，并友好提醒用户先点击左下角 ⚙️「设置」完成模型配置，即可获得模型驱动的完整问答。如果你在生成日报，请按有结构、分段、分点的条理输出。';
 
   // Only feed the most recent turns to the model, so very long chats don't
@@ -816,37 +824,54 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
           } else {
             const startTime = parsedStartTime || (parsedDueDate ? getCurrentNowISO() : undefined);
             const dueDate = parsedDueDate || undefined;
-            const hasDup = props.todos.some(
-              (t) => !t.completed && normalizeTaskName(t.title) === normalizeTaskName(title),
-            );
-            const dupWarning = hasDup ? `（提示：列表中已有同名未完成任务「${title}」）` : '';
+            const timeError = validateTaskTimeRange(startTime, dueDate);
+            if (timeError) {
+              step.status = 'error';
+              step.title = `创建任务失败：${timeError}`;
+              await scrollToBottom();
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({
+                  success: false,
+                  error: timeError,
+                  message: `创建未执行：任务「${title}」的${timeError}。请向用户说明并询问是否改用未来时间，不要自行编造时间。`,
+                }),
+              });
+            } else {
+              const hasDup = props.todos.some(
+                (t) => !t.completed && normalizeTaskName(t.title) === normalizeTaskName(title),
+              );
+              const dupWarning = hasDup ? `（提示：列表中已有同名未完成任务「${title}」）` : '';
 
-            emit('create-task', {
-              title,
-              description,
-              category,
-              startTime,
-              dueDate,
-              priority,
-              gitUrl: gitUrl || undefined,
-              noTimeConfirmed,
-            });
-            step.status = 'done';
-            step.title = `已创建待办任务：「${title}」${category ? ` · ${category}` : ''}${hasDup ? ' (已有同名)' : ''}`;
-            await scrollToBottom();
+              emit('create-task', {
+                title,
+                description,
+                category,
+                startTime,
+                dueDate,
+                priority,
+                gitUrl: gitUrl || undefined,
+                noTimeConfirmed,
+              });
+              step.status = 'done';
+              step.title = `已创建待办任务：「${title}」${category ? ` · ${category}` : ''}${hasDup ? ' (已有同名)' : ''}`;
+              await scrollToBottom();
 
-            const timeDesc = startTime && dueDate ? `${startTime} ~ ${dueDate}` : startTime ? `开始于 ${startTime}` : dueDate ? `截止于 ${dueDate}` : '未指定具体起止时间';
+              const timeDesc = startTime && dueDate ? `${startTime} ~ ${dueDate}` : startTime ? `开始于 ${startTime}` : dueDate ? `截止于 ${dueDate}` : '未指定具体起止时间';
 
-            conversation.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              name: toolName,
-              content: JSON.stringify({
-                success: true,
-                hasDuplicate: hasDup,
-                message: `待办任务「${title}」已成功创建并保存！分类：${category}，时间：${timeDesc}${priority ? `，优先级：${priority === 3 ? '高' : priority === 2 ? '中' : '低'}` : ''}。${dupWarning}`,
-              }),
-            });
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({
+                  success: true,
+                  hasDuplicate: hasDup,
+                  message: `待办任务「${title}」已成功创建并保存！分类：${category}，时间：${timeDesc}${priority ? `，优先级：${priority === 3 ? '高' : priority === 2 ? '中' : '低'}` : ''}。${dupWarning}`,
+                }),
+              });
+            }
           }
         } else if (toolName === 'batch_create_tasks') {
           const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];
@@ -902,21 +927,40 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
               }),
             });
           } else {
-            emit('batch-create-tasks', validTasks);
-            step.status = 'done';
-            step.title = `已批量创建 ${validTasks.length} 项待办任务：${validTasks.map((t: { title: string }) => t.title).join('、')}`;
-            await scrollToBottom();
+            const invalidTask = validTasks
+              .map((t: any) => ({ title: t.title, error: validateTaskTimeRange(t.startTime, t.dueDate) }))
+              .find((x: any) => x.error);
+            if (invalidTask) {
+              step.status = 'error';
+              step.title = `批量创建失败：${invalidTask.error}`;
+              await scrollToBottom();
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({
+                  success: false,
+                  error: invalidTask.error,
+                  message: `批量创建未执行：任务「${invalidTask.title}」的${invalidTask.error}。请向用户说明并询问是否改用未来时间，不要自行编造时间。`,
+                }),
+              });
+            } else {
+              emit('batch-create-tasks', validTasks);
+              step.status = 'done';
+              step.title = `已批量创建 ${validTasks.length} 项待办任务：${validTasks.map((t: { title: string }) => t.title).join('、')}`;
+              await scrollToBottom();
 
-            conversation.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              name: toolName,
-              content: JSON.stringify({
-                success: true,
-                count: validTasks.length,
-                message: `成功批量创建 ${validTasks.length} 条待办任务：${validTasks.map((t: { title: string }) => `「${t.title}」`).join('、')}！`,
-              }),
-            });
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({
+                  success: true,
+                  count: validTasks.length,
+                  message: `成功批量创建 ${validTasks.length} 条待办任务：${validTasks.map((t: { title: string }) => `「${t.title}」`).join('、')}！`,
+                }),
+              });
+            }
           }
         } else if (toolName === 'update_task') {
           const taskTitleOrId = (args.taskTitleOrId || '').trim();

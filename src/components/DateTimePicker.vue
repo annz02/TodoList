@@ -6,6 +6,8 @@ const props = defineProps<{
   modelValue?: string;
   placeholder?: string;
   iconType?: 'start' | 'end';
+  disablePast?: boolean;
+  minValue?: string;
 }>();
 
 const emit = defineEmits<{
@@ -28,6 +30,38 @@ const getNowHHmm = () => {
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 };
+
+const getNowMinuteStr = () => {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mo}-${dd}T${getNowHHmm()}`;
+};
+
+// 打开选择器时计算出的最早可选时间（minValue 与当前时刻取较晚者）
+const activeMin = ref('');
+const minDateStr = computed(() => (activeMin.value ? activeMin.value.slice(0, 10) : ''));
+const minTimeStr = computed(() => (activeMin.value ? activeMin.value.slice(11, 16) : ''));
+const minYear = computed(() => (activeMin.value ? Number(activeMin.value.slice(0, 4)) : null));
+const minMonth = computed(() => (activeMin.value ? Number(activeMin.value.slice(5, 7)) - 1 : null));
+
+const isDateDisabled = (dateStr: string) => !!minDateStr.value && dateStr < minDateStr.value;
+const isTimeDisabled = (timeStr: string) =>
+  !!minDateStr.value && selectedDateStr.value === minDateStr.value && timeStr < minTimeStr.value;
+const isHourDisabled = (h: string) =>
+  !!minDateStr.value && selectedDateStr.value === minDateStr.value && h < minTimeStr.value.slice(0, 2);
+const isMinuteDisabled = (m: string) =>
+  !!minDateStr.value &&
+  selectedDateStr.value === minDateStr.value &&
+  selectedHour.value === minTimeStr.value.slice(0, 2) &&
+  m < minTimeStr.value.slice(3, 5);
+
+const canGoPrevMonth = computed(() => {
+  if (minYear.value === null || minMonth.value === null) return true;
+  return viewYear.value > minYear.value || (viewYear.value === minYear.value && viewMonth.value > minMonth.value);
+});
+const canGoPrevYear = computed(() => minYear.value === null || viewYear.value > minYear.value);
 
 const selectedDateStr = ref(''); // YYYY-MM-DD
 const selectedTimeStr = ref(getNowHHmm()); // HH:mm
@@ -101,6 +135,7 @@ const formatDisplay = computed(() => {
 
 // 切换年份与月份
 const prevYear = () => {
+  if (!canGoPrevYear.value) return;
   viewYear.value--;
 };
 
@@ -109,6 +144,7 @@ const nextYear = () => {
 };
 
 const prevMonth = () => {
+  if (!canGoPrevMonth.value) return;
   if (viewMonth.value === 0) {
     viewMonth.value = 11;
     viewYear.value--;
@@ -191,6 +227,7 @@ interface CalendarCell {
   isCurrentMonth: boolean;
   isToday: boolean;
   isSelected: boolean;
+  isDisabled: boolean;
 }
 
 const weekHeaders = ['一', '二', '三', '四', '五', '六', '日'];
@@ -216,7 +253,8 @@ const calendarCells = computed<CalendarCell[]>(() => {
       dayNum: d,
       isCurrentMonth: false,
       isToday: dateStr === todayStr,
-      isSelected: dateStr === selectedDateStr.value
+      isSelected: dateStr === selectedDateStr.value,
+      isDisabled: isDateDisabled(dateStr)
     });
   }
 
@@ -229,7 +267,8 @@ const calendarCells = computed<CalendarCell[]>(() => {
       dayNum: d,
       isCurrentMonth: true,
       isToday: dateStr === todayStr,
-      isSelected: dateStr === selectedDateStr.value
+      isSelected: dateStr === selectedDateStr.value,
+      isDisabled: isDateDisabled(dateStr)
     });
   }
 
@@ -244,7 +283,8 @@ const calendarCells = computed<CalendarCell[]>(() => {
       dayNum: d,
       isCurrentMonth: false,
       isToday: dateStr === todayStr,
-      isSelected: dateStr === selectedDateStr.value
+      isSelected: dateStr === selectedDateStr.value,
+      isDisabled: isDateDisabled(dateStr)
     });
   }
 
@@ -252,6 +292,7 @@ const calendarCells = computed<CalendarCell[]>(() => {
 });
 
 const selectCell = (cell: CalendarCell) => {
+  if (cell.isDisabled) return;
   selectedDateStr.value = cell.dateStr;
   applyChange();
 };
@@ -271,19 +312,29 @@ const setQuickOption = (type: 'today' | 'tomorrow' | 'nextWeek') => {
   selectedDateStr.value = `${yyyy}-${mm}-${dd}`;
   viewYear.value = d.getFullYear();
   viewMonth.value = d.getMonth();
+  if (isTimeDisabled(selectedTimeStr.value)) {
+    selectedTimeStr.value = minTimeStr.value;
+  }
   applyChange();
 };
 
 // 快捷常用时刻
 const quickTimes = ['09:00', '12:00', '14:00', '18:00', '21:00'];
 const setQuickTime = (t: string) => {
+  if (isTimeDisabled(t)) return;
   selectedTimeStr.value = t;
   applyChange();
 };
 
 const applyChange = () => {
   if (selectedDateStr.value && selectedTimeStr.value) {
-    emit('update:modelValue', `${selectedDateStr.value}T${selectedTimeStr.value}`);
+    let value = `${selectedDateStr.value}T${selectedTimeStr.value}`;
+    if (activeMin.value && value < activeMin.value) {
+      value = activeMin.value;
+      selectedDateStr.value = value.slice(0, 10);
+      selectedTimeStr.value = value.slice(11, 16);
+    }
+    emit('update:modelValue', value);
   }
 };
 
@@ -295,6 +346,28 @@ const handleConfirm = () => {
 const toggleOpen = () => {
   if (!isOpen.value) {
     parseModelValue();
+    if (props.disablePast) {
+      const now = getNowMinuteStr();
+      activeMin.value = props.minValue && props.minValue > now ? props.minValue : now;
+      if (
+        selectedDateStr.value &&
+        selectedTimeStr.value &&
+        `${selectedDateStr.value}T${selectedTimeStr.value}` < activeMin.value
+      ) {
+        selectedDateStr.value = activeMin.value.slice(0, 10);
+        selectedTimeStr.value = activeMin.value.slice(11, 16);
+      }
+      const minDate = new Date(activeMin.value);
+      if (
+        viewYear.value < minDate.getFullYear() ||
+        (viewYear.value === minDate.getFullYear() && viewMonth.value < minDate.getMonth())
+      ) {
+        viewYear.value = minDate.getFullYear();
+        viewMonth.value = minDate.getMonth();
+      }
+    } else {
+      activeMin.value = '';
+    }
     showTimePickerWheel.value = false;
   }
   isOpen.value = !isOpen.value;
@@ -325,11 +398,16 @@ const scrollToActiveItems = () => {
 };
 
 const selectHourItem = (h: string) => {
+  if (isHourDisabled(h)) return;
   selectedHour.value = h;
+  if (isMinuteDisabled(selectedMinute.value)) {
+    selectedMinute.value = minTimeStr.value.slice(3, 5);
+  }
   updateTimeFromSelect();
 };
 
 const selectMinuteItem = (m: string) => {
+  if (isMinuteDisabled(m)) return;
   selectedMinute.value = m;
   updateTimeFromSelect();
 };
@@ -398,10 +476,10 @@ onUnmounted(() => {
         <div class="calendar-nav">
           <span class="month-year-text">{{ viewYear }}年 {{ viewMonth + 1 }}月</span>
           <div class="nav-btns">
-            <button class="nav-btn" @click="prevYear" title="上一年">
+            <button class="nav-btn" :disabled="!canGoPrevYear" @click="prevYear" title="上一年">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="11 18 5 12 11 6"></polyline><polyline points="18 18 12 12 18 6"></polyline></svg>
             </button>
-            <button class="nav-btn" @click="prevMonth" title="上个月">
+            <button class="nav-btn" :disabled="!canGoPrevMonth" @click="prevMonth" title="上个月">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
             </button>
             <button class="nav-btn" @click="nextMonth" title="下个月">
@@ -434,8 +512,10 @@ onUnmounted(() => {
             :class="{ 
               'other-month': !cell.isCurrentMonth, 
               'is-today': cell.isToday, 
-              'is-selected': cell.isSelected 
+              'is-selected': cell.isSelected,
+              'is-disabled': cell.isDisabled
             }"
+            :disabled="cell.isDisabled"
             @click="selectCell(cell)"
           >
             {{ cell.dayNum }}
@@ -452,6 +532,7 @@ onUnmounted(() => {
               :key="t" 
               class="time-chip"
               :class="{ selected: selectedTimeStr === t }"
+              :disabled="isTimeDisabled(t)"
               @click="setQuickTime(t)"
             >
               {{ t }}
@@ -479,7 +560,7 @@ onUnmounted(() => {
                     v-for="h in hoursArray" 
                     :key="h" 
                     class="wheel-item"
-                    :class="{ active: selectedHour === h }"
+                    :class="{ active: selectedHour === h, 'is-disabled': isHourDisabled(h) }"
                     @click="selectHourItem(h)"
                   >
                     {{ h }}
@@ -496,7 +577,7 @@ onUnmounted(() => {
                     v-for="m in minutesArray" 
                     :key="m" 
                     class="wheel-item"
-                    :class="{ active: selectedMinute === m }"
+                    :class="{ active: selectedMinute === m, 'is-disabled': isMinuteDisabled(m) }"
                     @click="selectMinuteItem(m)"
                   >
                     {{ m }}
@@ -652,6 +733,11 @@ onUnmounted(() => {
   gap: 4px;
 }
 
+.nav-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
 .nav-btn {
   background: transparent;
   border: none;
@@ -729,6 +815,16 @@ onUnmounted(() => {
   box-shadow: 0 2px 6px rgba(99, 102, 241, 0.4);
 }
 
+.day-cell.is-disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+.day-cell.is-disabled:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
 /* 时间选择区域 */
 .time-section {
   display: flex;
@@ -763,6 +859,11 @@ onUnmounted(() => {
   background: var(--primary-color);
   color: #ffffff;
   border-color: var(--primary-color);
+}
+
+.time-chip:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .time-footer-row {
@@ -878,6 +979,12 @@ onUnmounted(() => {
   color: #ffffff;
   font-weight: 600;
   box-shadow: 0 2px 6px rgba(99, 102, 241, 0.4);
+}
+
+.wheel-item.is-disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .column-divider {

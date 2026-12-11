@@ -51,10 +51,12 @@ const syncCurrentTime = () => {
 };
 
 // Load from Rust backend
-const loadTodos = async () => {
+const loadTodos = async (): Promise<boolean> => {
+  let loaded = false;
   try {
     const data: string = await invoke('load_todos');
     todos.value = JSON.parse(data);
+    loaded = true;
   } catch (e) {
     console.error('Failed to load todos:', e);
     // Dummy data for testing if no rust backend available
@@ -66,6 +68,7 @@ const loadTodos = async () => {
     ];
   }
   updateTimeTexts();
+  return loaded;
 };
 
 // Save to Rust backend
@@ -84,7 +87,9 @@ const saveTodos = async () => {
 // are (re)shown so stale copies are picked up). Avoid self-triggered reloads.
 const handleTodosChanged = (payload: TodosChangedPayload | null) => {
   if (payload && payload.source === 'main') return;
-  loadTodos();
+  void loadTodos().then((ok) => {
+    if (ok) reconcileNoteLinksWithTodos();
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -167,6 +172,57 @@ const handleConvertNoteToTodo = (note: Note) => {
   selectedTaskId.value = newTask.id;
 };
 
+type NoteConversionLink = { noteId: string; todoId: string; convertedAt?: string };
+
+const collectNoteLinksForTodos = (todoIds: Set<string>): NoteConversionLink[] => {
+  const links: NoteConversionLink[] = [];
+  notes.value.forEach((n) => {
+    if (n.convertedTodoId && todoIds.has(n.convertedTodoId)) {
+      links.push({ noteId: n.id, todoId: n.convertedTodoId, convertedAt: n.convertedAt });
+    }
+  });
+  return links;
+};
+
+const unlinkNotesForTodos = (todoIds: Set<string>): boolean => {
+  let changed = false;
+  notes.value.forEach((n) => {
+    if (n.convertedTodoId && todoIds.has(n.convertedTodoId)) {
+      n.convertedTodoId = undefined;
+      n.convertedAt = undefined;
+      changed = true;
+    }
+  });
+  return changed;
+};
+
+const restoreNoteLinks = (links?: NoteConversionLink[]): boolean => {
+  if (!links || links.length === 0) return false;
+  let changed = false;
+  links.forEach((link) => {
+    if (!todos.value.some((t) => t.id === link.todoId)) return;
+    const note = notes.value.find((n) => n.id === link.noteId);
+    if (!note || note.convertedTodoId) return;
+    note.convertedTodoId = link.todoId;
+    if (link.convertedAt) note.convertedAt = link.convertedAt;
+    changed = true;
+  });
+  return changed;
+};
+
+// Self-heal links that point at tasks which no longer exist.
+const reconcileNoteLinksWithTodos = async (): Promise<boolean> => {
+  const todoIds = new Set(todos.value.map((t) => t.id));
+  const danglingTodoIds = new Set(
+    notes.value
+      .filter((n) => n.convertedTodoId && !todoIds.has(n.convertedTodoId))
+      .map((n) => n.convertedTodoId as string),
+  );
+  if (!unlinkNotesForTodos(danglingTodoIds)) return false;
+  await saveNotes();
+  return true;
+};
+
 // Bring this window to the front (it may be minimized / behind other apps).
 const bringToFront = async () => {
   try {
@@ -216,8 +272,8 @@ const handleJumpToNote = async (payload: JumpToNotePayload) => {
 
 
 onMounted(async () => {
-  loadTodos();
-  loadNotes();
+  const [todosLoaded] = await Promise.all([loadTodos(), loadNotes()]);
+  if (todosLoaded) await reconcileNoteLinksWithTodos();
   initTheme();
 
   // Startup auto check for updates if enabled
@@ -398,6 +454,7 @@ const deleteTask = (id: string) => {
   const index = filteredTodos.value.findIndex(t => t.id === id);
   todos.value = todos.value.filter(t => t.id !== id);
   saveTodos();
+  if (unlinkNotesForTodos(new Set([id]))) saveNotes();
 
   if (selectedTaskId.value === id) {
     const remaining = filteredTodos.value;
@@ -551,7 +608,9 @@ const normalizePriority = (p?: any): number | undefined => {
 };
 
 // 最近删除任务暂存区（用于安全撤销与恢复）
-const recentlyDeletedStack = ref<Array<{ tasks: Todo[]; timestamp: number; desc: string }>>([]);
+const recentlyDeletedStack = ref<
+  Array<{ tasks: Todo[]; timestamp: number; desc: string; noteLinks?: NoteConversionLink[] }>
+>([]);
 
 const handleCreateTaskFromAI = (data: {
   title: string;
@@ -675,15 +734,18 @@ const handleDeleteTaskFromAI = (titleOrId: string): Todo | null => {
   const index = findTaskIndexByAI(titleOrId);
   if (index !== -1) {
     const deleted = todos.value.splice(index, 1)[0];
+    const noteLinks = collectNoteLinksForTodos(new Set([deleted.id]));
     recentlyDeletedStack.value.push({
       tasks: [deleted],
       timestamp: Date.now(),
       desc: `删除任务「${deleted.title}」`,
+      noteLinks,
     });
     if (recentlyDeletedStack.value.length > 20) {
       recentlyDeletedStack.value.shift();
     }
     saveTodos();
+    if (unlinkNotesForTodos(new Set([deleted.id]))) saveNotes();
     return deleted;
   }
   return null;
@@ -692,16 +754,20 @@ const handleDeleteTaskFromAI = (titleOrId: string): Todo | null => {
 const handleClearCompletedTasksFromAI = () => {
   const completedList = todos.value.filter((t) => t.completed);
   if (completedList.length > 0) {
+    const todoIds = new Set(completedList.map((t) => t.id));
+    const noteLinks = collectNoteLinksForTodos(todoIds);
     recentlyDeletedStack.value.push({
       tasks: [...completedList],
       timestamp: Date.now(),
       desc: `清空 ${completedList.length} 项已完成任务`,
+      noteLinks,
     });
     if (recentlyDeletedStack.value.length > 20) {
       recentlyDeletedStack.value.shift();
     }
     todos.value = todos.value.filter((t) => !t.completed);
     saveTodos();
+    if (unlinkNotesForTodos(todoIds)) saveNotes();
   }
   return completedList.length;
 };
@@ -719,6 +785,7 @@ const handleRestoreLastDeletedFromAI = (): { count: number; titles: string[] } =
     }
   });
   saveTodos();
+  if (restoreNoteLinks(last.noteLinks)) saveNotes();
   return { count: restoredTitles.length, titles: restoredTitles };
 };
 

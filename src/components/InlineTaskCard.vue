@@ -23,19 +23,28 @@ const getCurrentNowISO = () => {
   return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 };
 
+const resolveInitialStart = (value?: string) => {
+  const now = getCurrentNowISO();
+  return value && value >= now ? value : now;
+};
+
 const title = ref('');
 const description = ref('');
 const category = ref('');
 const gitUrl = ref('');
-const startTime = ref(props.initialStartTime || getCurrentNowISO());
+const startTouched = ref(!!props.initialStartTime && resolveInitialStart(props.initialStartTime) === props.initialStartTime);
+const startTime = ref(resolveInitialStart(props.initialStartTime));
 const dueDate = ref('');
+const timeError = ref('');
 
 watch(() => props.initialStartTime, (newVal) => {
-  if (newVal) {
-    startTime.value = newVal;
-  } else {
-    startTime.value = getCurrentNowISO();
-  }
+  const next = resolveInitialStart(newVal);
+  startTime.value = next;
+  startTouched.value = !!newVal && next === newVal;
+});
+
+watch([startTime, dueDate], () => {
+  timeError.value = '';
 });
 
 const handleSelectFolder = async () => {
@@ -47,7 +56,16 @@ const handleSelectFolder = async () => {
 
 const handleSave = () => {
   if (!title.value.trim()) return;
-  const finalStartTime = startTime.value || getCurrentNowISO();
+  const now = getCurrentNowISO();
+  const finalStartTime = startTouched.value ? startTime.value || now : now;
+  if (finalStartTime < now) {
+    timeError.value = '开始时间不能早于当前时间';
+    return;
+  }
+  if (dueDate.value && dueDate.value < finalStartTime) {
+    timeError.value = '结束时间不能早于开始时间';
+    return;
+  }
   emit('save', {
     title: title.value.trim(),
     description: description.value.trim() || undefined,
@@ -62,6 +80,8 @@ const handleSave = () => {
   gitUrl.value = '';
   startTime.value = getCurrentNowISO();
   dueDate.value = '';
+  startTouched.value = false;
+  timeError.value = '';
 };
 
 const handleSaveShortcut = () => {
@@ -184,6 +204,8 @@ onUnmounted(() => {
           v-model="startTime" 
           placeholder="选择开始时间" 
           iconType="start" 
+          disable-past
+          @update:model-value="startTouched = true"
         />
       </div>
 
@@ -197,8 +219,12 @@ onUnmounted(() => {
           v-model="dueDate" 
           placeholder="选择结束时间" 
           iconType="end" 
+          disable-past
+          :min-value="startTime"
         />
       </div>
+
+      <div v-if="timeError" class="time-error">{{ timeError }}</div>
     </div>
   </div>
 </template>
@@ -371,6 +397,12 @@ onUnmounted(() => {
 
 .description-textarea::placeholder {
   color: var(--text-muted);
+}
+
+.time-error {
+  color: var(--danger-color);
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .time-row {

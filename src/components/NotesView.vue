@@ -212,7 +212,6 @@ watch(
           <span class="filter-count">{{ f.count() }}</span>
         </button>
       </div>
-      <span class="notes-hint">便笺只用来记录，不会进入今日待办与日历</span>
     </div>
 
     <div class="notes-scroll">
@@ -243,12 +242,14 @@ watch(
         />
       </div>
 
-      <div v-if="visibleNotes.length === 0" class="notes-empty">
+      <div
+        v-if="visibleNotes.length === 0 && (normalizedQuery || filter === 'pinned')"
+        class="notes-empty"
+      >
         <template v-if="normalizedQuery">没有找到匹配的便笺</template>
-        <template v-else-if="filter === 'pinned'">还没有置顶的便笺</template>
-        <template v-else>还没有便笺，点上方“新建便笺”随手记一条吧</template>
+        <template v-else>还没有置顶的便笺</template>
       </div>
-      <div v-else class="no-more">没有更多便笺了</div>
+      <div v-else-if="visibleNotes.length > 0" class="no-more">没有更多便笺了</div>
     </div>
 
     <!-- Editor -->
@@ -364,11 +365,6 @@ watch(
   font-size: 11px;
   opacity: 0.75;
   font-variant-numeric: tabular-nums;
-}
-
-.notes-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
 }
 
 /* All cards in a row share the same height (ghost card vs note cards). */
