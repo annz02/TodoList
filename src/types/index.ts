@@ -6,7 +6,6 @@ export interface Todo {
   category?: string;
   startTime?: string;
   dueDate?: string;
-  priority?: number;
   completedAt?: string;
   gitUrl?: string;
   description?: string;
@@ -14,7 +13,7 @@ export interface Todo {
 }
 
 /**
- * A free-form note. Unlike a Todo it has no schedule, priority or completion
+ * A free-form note. Unlike a Todo it has no schedule or completion
  * state: it is just something you want to remember. It can be converted into a
  * Todo, in which case `convertedTodoId` points at the created task.
  */

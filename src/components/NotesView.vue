@@ -7,6 +7,7 @@ import NoteCard from './NoteCard.vue';
 
 const props = defineProps<{
   notes: Note[];
+  now?: Date;
   searchQuery?: string;
   highlightNoteId?: string | null;
   createRequested?: boolean;
@@ -233,6 +234,7 @@ watch(
           v-for="note in visibleNotes"
           :key="note.id"
           :note="note"
+          :now="now"
           :highlighted="note.id === highlightNoteId"
           @edit="openEdit(note)"
           @pin="togglePin(note)"

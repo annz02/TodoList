@@ -641,8 +641,14 @@ const handleAddTaskClick = (startTime?: string) => {
   showInlineCreate.value = true;
 };
 
-watch(activeCategory, () => {
+watch(activeCategory, (next, prev) => {
   showInlineCreate.value = false;
+  // Clear search text when switching between tasks/calendar and notes/ai-chat
+  const wasNotes = prev === 'notes';
+  const isNotes = next === 'notes';
+  if (wasNotes !== isNotes || next === 'ai-chat') {
+    searchQuery.value = '';
+  }
 });
 
 
@@ -664,16 +670,6 @@ const handleInlineSave = (data: { title: string; description?: string; category?
   showInlineCreate.value = false;
 };
 
-const normalizePriority = (p?: any): number | undefined => {
-  if (p === undefined || p === null) return undefined;
-  if (typeof p === 'number') return Math.min(3, Math.max(1, p));
-  const s = String(p).trim();
-  if (['3', '高', '紧急', 'high', 'p1'].includes(s)) return 3;
-  if (['2', '中', '普通', 'medium', 'p2'].includes(s)) return 2;
-  if (['1', '低', '不急', 'low', 'p3'].includes(s)) return 1;
-  return undefined;
-};
-
 // 最近删除任务暂存区（用于安全撤销与恢复）
 const recentlyDeletedStack = ref<
   Array<{ tasks: Todo[]; timestamp: number; desc: string; noteLinks?: NoteConversionLink[] }>
@@ -685,7 +681,6 @@ const handleCreateTaskFromAI = (data: {
   category?: string;
   dueDate?: string;
   startTime?: string;
-  priority?: any;
   gitUrl?: string;
   noTimeConfirmed?: boolean;
 }) => {
@@ -700,7 +695,6 @@ const handleCreateTaskFromAI = (data: {
     startTime: finalStartTime,
     dueDate: data.dueDate || undefined,
     timeText: formatTimeText(data.dueDate, finalStartTime),
-    priority: normalizePriority(data.priority),
     gitUrl: data.gitUrl?.trim() || undefined,
   };
   todos.value.push(newTask);
@@ -715,7 +709,6 @@ const handleBatchCreateTasksFromAI = (
     category?: string;
     dueDate?: string;
     startTime?: string;
-    priority?: any;
     gitUrl?: string;
     noTimeConfirmed?: boolean;
   }>
@@ -733,7 +726,6 @@ const handleBatchCreateTasksFromAI = (
       startTime: finalStartTime,
       dueDate: data.dueDate || undefined,
       timeText: formatTimeText(data.dueDate, finalStartTime),
-      priority: normalizePriority(data.priority),
       gitUrl: data.gitUrl?.trim() || undefined,
     };
     todos.value.push(newTask);
@@ -862,7 +854,6 @@ const handleUpdateTaskFromAI = (data: {
   newCategory?: string;
   newDueDate?: string;
   newStartTime?: string;
-  newPriority?: any;
   newDescription?: string;
   newGitUrl?: string;
 }): Todo | null => {
@@ -879,9 +870,6 @@ const handleUpdateTaskFromAI = (data: {
     }
     if (data.newStartTime !== undefined || data.newDueDate !== undefined) {
       task.timeText = formatTimeText(task.dueDate, task.startTime);
-    }
-    if (data.newPriority !== undefined) {
-      task.priority = normalizePriority(data.newPriority);
     }
     if (data.newDescription !== undefined) {
       task.description = data.newDescription.trim() || undefined;
@@ -942,6 +930,7 @@ const handleUpdateTaskFromAI = (data: {
       v-if="activeCategory === 'calendar'"
       :todos="todos"
       :now="nowRef"
+      :searchQuery="searchQuery"
       :selectedTaskId="selectedTaskId"
       :showInlineCreate="showInlineCreate"
       :initialStartTime="initialStartTime"
@@ -973,6 +962,7 @@ const handleUpdateTaskFromAI = (data: {
     <NotesView
       v-else-if="activeCategory === 'notes'"
       :notes="notes"
+      :now="nowRef"
       :searchQuery="searchQuery"
       :highlightNoteId="highlightNoteId"
       :createRequested="noteCreateRequested"
@@ -1041,7 +1031,7 @@ const handleUpdateTaskFromAI = (data: {
       </div>
 
       <div v-if="filteredTodos.length === 0 && !showInlineCreate" class="no-more">
-        没有更多任务了
+        {{ searchQuery.trim() ? '没有找到匹配的任务' : '没有更多任务了' }}
       </div>
     </div>
   </main>

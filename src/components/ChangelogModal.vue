@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
+import { renderMarkdown } from '../utils/markdown';
 
 const props = defineProps<{
   show: boolean;
@@ -10,6 +12,7 @@ const emit = defineEmits<{
 }>();
 
 const changelogContent = ref<string>('');
+const loadError = ref<string>('');
 const isLoading = ref<boolean>(false);
 
 const REPO_OWNER = 'annz02';
@@ -17,20 +20,45 @@ const REPO_NAME = 'TodoList-Ann';
 
 const fetchChangelog = async () => {
   isLoading.value = true;
+  loadError.value = '';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
     const url = `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/CHANGELOG.md`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: ctrl.signal });
     if (res.ok) {
       changelogContent.value = await res.text();
     } else {
-      changelogContent.value = '暂无法加载远程更新日志，请访问 GitHub 查看。';
+      changelogContent.value = '';
+      loadError.value = `暂无法加载远程更新日志 (HTTP ${res.status})，请稍后重试或访问 GitHub 查看。`;
     }
   } catch {
-    changelogContent.value = '加载更新日志失败，请检查网络连接。';
+    changelogContent.value = '';
+    loadError.value = '加载更新日志超时或失败，请检查网络连接。';
   } finally {
+    clearTimeout(timer);
     isLoading.value = false;
   }
 };
+
+const handleMarkdownClick = (e: MouseEvent) => {
+  const anchor = (e.target as HTMLElement | null)?.closest('a') as HTMLAnchorElement | null;
+  if (!anchor) return;
+  const href = (anchor.getAttribute('href') || '').trim();
+  e.preventDefault();
+  if (/^https?:\/\//i.test(href)) {
+    invoke('open_url', { url: href }).catch(() => window.open(href, '_blank'));
+  }
+};
+
+const handleEsc = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && props.show) {
+    emit('close');
+  }
+};
+
+onMounted(() => window.addEventListener('keydown', handleEsc));
+onUnmounted(() => window.removeEventListener('keydown', handleEsc));
 
 watch(() => props.show, (newVal) => {
   if (newVal) {
@@ -77,7 +105,17 @@ watch(() => props.show, (newVal) => {
             <span>加载更新日志中...</span>
           </div>
 
-          <pre v-else class="markdown-content">{{ changelogContent }}</pre>
+          <div v-else-if="loadError" class="error-state">
+            <span>{{ loadError }}</span>
+            <button type="button" class="retry-btn" @click="fetchChangelog">重试</button>
+          </div>
+
+          <div
+            v-else
+            class="markdown-content"
+            v-html="renderMarkdown(changelogContent)"
+            @click="handleMarkdownClick"
+          ></div>
         </div>
 
         <div class="changelog-footer">
@@ -191,14 +229,77 @@ watch(() => props.show, (newVal) => {
   to { transform: rotate(360deg); }
 }
 
+.error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 36px 12px;
+  color: var(--text-secondary, #6b7280);
+  font-size: 0.88rem;
+  text-align: center;
+}
+
+.retry-btn {
+  padding: 6px 16px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  background: var(--bg-main, #ffffff);
+  color: var(--primary-color, #3b82f6);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.retry-btn:hover {
+  border-color: var(--primary-color, #3b82f6);
+}
+
 .markdown-content {
-  white-space: pre-wrap;
   word-break: break-word;
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 0.9rem;
-  line-height: 1.6;
+  font-size: 0.88rem;
+  line-height: 1.65;
   color: var(--text-main, #374151);
-  margin: 0;
+}
+.markdown-content :deep(h1),
+.markdown-content :deep(h2),
+.markdown-content :deep(h3) {
+  font-weight: 700;
+  color: var(--text-main, #1f2937);
+  margin: 14px 0 8px;
+}
+.markdown-content :deep(h1:first-child),
+.markdown-content :deep(h2:first-child) {
+  margin-top: 0;
+}
+.markdown-content :deep(h2) {
+  font-size: 1rem;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+.markdown-content :deep(h3) {
+  font-size: 0.92rem;
+}
+.markdown-content :deep(ul),
+.markdown-content :deep(ol) {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+.markdown-content :deep(li) {
+  margin: 3px 0;
+}
+.markdown-content :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-muted, #9ca3af) 16%, transparent);
+}
+.markdown-content :deep(a) {
+  color: var(--primary-color, #3b82f6);
+  text-decoration: underline;
 }
 
 .changelog-footer {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useTheme } from '../composables/useTheme';
 import { useUpdate } from '../composables/useUpdate';
 import { useAIConfig } from '../composables/useAIConfig';
@@ -139,6 +139,20 @@ const handleManualCheck = async () => {
     showUpdateModal.value = true;
   }
 };
+
+const handleSettingsEsc = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && props.show && !showUpdateModal.value && !showChangelogModal.value) {
+    emit('close');
+  }
+};
+
+onMounted(() => {
+  window.addEventListener('keydown', handleSettingsEsc);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleSettingsEsc);
+});
 </script>
 
 <template>

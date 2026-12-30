@@ -7,6 +7,7 @@ import { useTheme } from '../composables/useTheme';
 
 const props = defineProps<{
   note: Note;
+  now?: Date;
   highlighted?: boolean;
 }>();
 
@@ -28,7 +29,7 @@ const theme = computed(() => {
 });
 
 const updatedText = computed(() =>
-  formatNoteTimestamp(props.note.updatedAt || props.note.createdAt)
+  formatNoteTimestamp(props.note.updatedAt || props.note.createdAt, props.now ?? new Date())
 );
 
 const preview = computed(() => (props.note.content || '').trim());

@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import type { UpdateInfo } from '../composables/useUpdate';
+import { renderMarkdown } from '../utils/markdown';
 
 const props = defineProps<{
   show: boolean;
@@ -22,6 +25,25 @@ const emit = defineEmits<{
 const handleStartUpdate = () => {
   emit('install');
 };
+
+const handleNotesClick = (e: MouseEvent) => {
+  const anchor = (e.target as HTMLElement | null)?.closest('a') as HTMLAnchorElement | null;
+  if (!anchor) return;
+  const href = (anchor.getAttribute('href') || '').trim();
+  e.preventDefault();
+  if (/^https?:\/\//i.test(href)) {
+    invoke('open_url', { url: href }).catch(() => window.open(href, '_blank'));
+  }
+};
+
+const handleEsc = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && props.show && !props.updateBusy) {
+    emit('close');
+  }
+};
+
+onMounted(() => window.addEventListener('keydown', handleEsc));
+onUnmounted(() => window.removeEventListener('keydown', handleEsc));
 </script>
 
 <template>
@@ -57,7 +79,12 @@ const handleStartUpdate = () => {
             <span v-if="updateInfo?.releaseDate" class="release-date">{{ updateInfo.releaseDate }}</span>
           </div>
           <div class="notes-content custom-scrollbar">
-            <pre v-if="updateInfo?.notes && updateInfo.notes.trim()">{{ updateInfo.notes }}</pre>
+            <div
+              v-if="updateInfo?.notes && updateInfo.notes.trim()"
+              class="notes-markdown"
+              v-html="renderMarkdown(updateInfo.notes)"
+              @click="handleNotesClick"
+            ></div>
             <p v-else class="empty-notes">包含最新的功能优化与性能提升，建议升级体验。</p>
           </div>
         </div>
@@ -228,11 +255,50 @@ const handleStartUpdate = () => {
   line-height: 1.55;
 }
 
-.notes-content pre {
-  white-space: pre-wrap;
+.notes-markdown {
   word-break: break-word;
-  font-family: inherit;
-  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+.notes-markdown :deep(h1),
+.notes-markdown :deep(h2),
+.notes-markdown :deep(h3) {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-main, #1f2937);
+  margin: 10px 0 6px;
+}
+.notes-markdown :deep(h1:first-child),
+.notes-markdown :deep(h2:first-child),
+.notes-markdown :deep(h3:first-child) {
+  margin-top: 0;
+}
+.notes-markdown :deep(p) {
+  margin: 0 0 6px;
+}
+.notes-markdown :deep(ul),
+.notes-markdown :deep(ol) {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+.notes-markdown :deep(li) {
+  margin: 2px 0;
+}
+.notes-markdown :deep(hr) {
+  border: none;
+  border-top: 1px dashed var(--border-color, #e5e7eb);
+  margin: 10px 0;
+}
+.notes-markdown :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-muted, #9ca3af) 16%, transparent);
+}
+.notes-markdown :deep(a) {
+  color: var(--primary-color, #3b82f6);
+  text-decoration: underline;
 }
 
 .empty-notes {

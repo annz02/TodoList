@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import type { Todo } from '../types';
 import TaskItem from './TaskItem.vue';
 import InlineTaskCard from './InlineTaskCard.vue';
@@ -10,6 +10,7 @@ import { toYYYYMMDD } from '../utils/date';
 const props = defineProps<{
   todos: Todo[];
   now?: Date;
+  searchQuery?: string;
   selectedTaskId: string | null;
   showInlineCreate?: boolean;
   initialStartTime?: string;
@@ -111,10 +112,21 @@ const getTaskDateRange = (task: Todo): string[] => {
   return singleDate ? [singleDate] : [];
 };
 
-// Tasks map by YYYY-MM-DD
+// Tasks map by YYYY-MM-DD (respects header searchQuery)
+const filteredCalendarTodos = computed(() => {
+  const q = (props.searchQuery || '').trim().toLowerCase();
+  if (!q) return props.todos;
+  return props.todos.filter(
+    (t) =>
+      t.title.toLowerCase().includes(q) ||
+      (t.description || '').toLowerCase().includes(q) ||
+      (t.category || '').toLowerCase().includes(q),
+  );
+});
+
 const tasksByDateMap = computed(() => {
   const map = new Map<string, Todo[]>();
-  props.todos.forEach(task => {
+  filteredCalendarTodos.value.forEach(task => {
     const dates = getTaskDateRange(task);
     dates.forEach(dStr => {
       if (!map.has(dStr)) {
@@ -292,6 +304,23 @@ const handleCreateForDay = (dateStr: string) => {
   activeDayOverviewDate.value = null;
   emit('open-create', `${dateStr}T09:00`);
 };
+
+const handleCalendarEsc = (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return;
+  if (activeTaskDetailId.value) {
+    activeTaskDetailId.value = null;
+  } else if (activeDayOverviewDate.value) {
+    activeDayOverviewDate.value = null;
+  }
+};
+
+onMounted(() => {
+  window.addEventListener('keydown', handleCalendarEsc);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleCalendarEsc);
+});
 
 const weekdaysHeader = [
   { full: '周日', short: '日' },

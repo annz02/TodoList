@@ -346,9 +346,15 @@ const handleConfirm = () => {
 const toggleOpen = () => {
   if (!isOpen.value) {
     parseModelValue();
-    if (props.disablePast) {
-      const now = getNowMinuteStr();
-      activeMin.value = props.minValue && props.minValue > now ? props.minValue : now;
+    const normalizedMin = props.minValue ? toLocalDateTimeInput(props.minValue) : '';
+    const nowMin = props.disablePast ? getNowMinuteStr() : '';
+    if (nowMin && normalizedMin) {
+      activeMin.value = normalizedMin > nowMin ? normalizedMin : nowMin;
+    } else {
+      activeMin.value = nowMin || normalizedMin;
+    }
+
+    if (activeMin.value) {
       if (
         selectedDateStr.value &&
         selectedTimeStr.value &&
@@ -365,8 +371,6 @@ const toggleOpen = () => {
         viewYear.value = minDate.getFullYear();
         viewMonth.value = minDate.getMonth();
       }
-    } else {
-      activeMin.value = '';
     }
     showTimePickerWheel.value = false;
   }
