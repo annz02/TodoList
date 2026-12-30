@@ -117,11 +117,13 @@ if (typeof window !== 'undefined' && window.matchMedia) {
   const handleSystemThemeChange = () => {
     if (themeMode.value === 'system') {
       const isDark = mediaQuery.matches;
-      if (isDark) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
+      document.documentElement.classList.toggle('dark', isDark);
+      const payload: ThemeChangedPayload = {
+        themeMode: themeMode.value,
+        primaryColor: primaryColor.value,
+        isDark,
+      };
+      emit(EVENTS.themeChanged, payload).catch(() => {});
     }
   };
   if (mediaQuery.addEventListener) {

@@ -5,7 +5,7 @@ import { listen, emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Todo, Note } from './types';
 import { useTheme } from './composables/useTheme';
-import { toYYYYMMDD, isTodayTask } from './utils/date';
+import { getCurrentNowISO, isTodayTask, parseLocalDate } from './utils/date';
 import { EVENTS, type JumpToTaskPayload, type JumpToNotePayload, type TodosChangedPayload, type NotesChangedPayload } from './events';
 import TitleBar from './components/TitleBar.vue';
 import Sidebar from './components/Sidebar.vue';
@@ -20,10 +20,35 @@ import ChangelogModal from './components/ChangelogModal.vue';
 import { useUpdate } from './composables/useUpdate';
 
 const { initTheme } = useTheme();
-const { currentVersion, autoCheckUpdate, checkUpdate, pendingUpdate, installUpdate, applyUpdateState, refreshUpdateState, updateBusy, progressPercent } = useUpdate();
+const { currentVersion, autoCheckUpdate, pendingUpdate, updateError, installUpdate, applyUpdateState, refreshUpdateState, updateBusy, progressPercent } = useUpdate();
 
 const showStartupUpdateModal = ref(false);
+const hasPromptedStartupUpdate = ref(false);
 const showChangelogModal = ref(false);
+const storageError = ref<string | null>(null);
+const todosLoadBlocked = ref(false);
+const undoToast = ref<{ message: string; visible: boolean }>({ message: '', visible: false });
+let undoToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+const isTauriRuntime = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+const showUndoToast = (message: string) => {
+  undoToast.value = { message, visible: true };
+  if (undoToastTimer) clearTimeout(undoToastTimer);
+  undoToastTimer = setTimeout(() => {
+    undoToast.value.visible = false;
+    undoToastTimer = null;
+  }, 5000);
+};
+
+const handleUndoDeleteToast = () => {
+  if (undoToastTimer) {
+    clearTimeout(undoToastTimer);
+    undoToastTimer = null;
+  }
+  undoToast.value.visible = false;
+  handleRestoreLastDeletedFromAI();
+};
 let unlistenUpdate: (() => void) | null = null;
 let unlistenTodos: (() => void) | null = null;
 let unlistenJump: (() => void) | null = null;
@@ -55,24 +80,38 @@ const loadTodos = async (): Promise<boolean> => {
   let loaded = false;
   try {
     const data: string = await invoke('load_todos');
-    todos.value = JSON.parse(data);
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) {
+      throw new Error('todos.json 内容不是有效数组');
+    }
+    todos.value = parsed;
+    storageError.value = null;
+    todosLoadBlocked.value = false;
     loaded = true;
-  } catch (e) {
+  } catch (e: any) {
     console.error('Failed to load todos:', e);
-    // Dummy data for testing if no rust backend available
-    todos.value = [
-      { id: '1', title: '完成项目需求文档', category: '工作', completed: false, startTime: '2024-05-20T09:00', dueDate: '2024-05-25T18:00', timeText: '2024-05-20 09:00 - 2024-05-25 18:00' },
-      { id: '2', title: 'Vue组件开发', category: '开发', completed: true, startTime: '2024-05-20T14:00', dueDate: '2024-05-20T17:00', timeText: '14:00 - 17:00' },
-      { id: '3', title: '学习 Rust', category: '学习', completed: false, startTime: '2024-05-20T20:00', dueDate: '2024-05-20T22:00', timeText: '20:00 - 22:00' },
-      { id: '4', title: '去健身房', category: '生活', completed: false, startTime: '2024-05-21T19:00', dueDate: '2024-05-21T20:30', timeText: '明天 19:00' },
-    ];
+    if (isTauriRuntime()) {
+      // Never overwrite real user data with dummy tasks when load fails
+      todosLoadBlocked.value = true;
+      storageError.value = `加载任务数据失败（已暂停自动保存以保护原文件）：${e?.message || String(e)}`;
+    } else {
+      // Pure browser preview mode (no Tauri backend)
+      todos.value = [
+        { id: '1', title: '完成项目需求文档', category: '工作', completed: false, startTime: '2026-12-30T09:00', dueDate: '2026-12-30T18:00', timeText: '' },
+        { id: '2', title: 'Vue组件开发', category: '开发', completed: true, startTime: '2026-12-30T14:00', dueDate: '2026-12-30T17:00', timeText: '' },
+      ];
+    }
   }
-  updateTimeTexts();
+  updateTimeTexts(loaded);
   return loaded;
 };
 
 // Save to Rust backend
 const saveTodos = async () => {
+  if (todosLoadBlocked.value) {
+    console.warn('Skipped saveTodos because initial load failed.');
+    return;
+  }
   try {
     await invoke('save_todos', { data: JSON.stringify(todos.value) });
     // Notify other windows so they re-read the shared file.
@@ -241,8 +280,14 @@ const handleJumpToTask = async (payload: JumpToTaskPayload) => {
   const task = todos.value.find(t => t.id === taskId);
   if (!task) return;
 
-  // Switch to the today list and select the target.
-  activeCategory.value = 'today';
+  // Pick the view that actually contains this task so jump never lands on an empty list.
+  if (isTodayTask(task, nowRef.value)) {
+    activeCategory.value = 'today';
+  } else if (task.completed) {
+    activeCategory.value = 'completed';
+  } else {
+    activeCategory.value = 'all';
+  }
   searchQuery.value = '';
   selectedTaskId.value = taskId;
 
@@ -276,22 +321,28 @@ onMounted(async () => {
   if (todosLoaded) await reconcileNoteLinksWithTodos();
   initTheme();
 
-  // Startup auto check for updates if enabled
-  if (autoCheckUpdate.value) {
-    setTimeout(async () => {
-      const update = await checkUpdate(false);
-      if (update) {
-        showStartupUpdateModal.value = true;
-      }
-    }, 1500);
-  }
+  // Register update-status event listener for real-time progress and startup notification.
+  // Backend setup() already runs the startup check when autoCheckUpdate is enabled in settings.json,
+  // avoiding duplicate network checks.
+  const maybePromptStartupUpdate = (status?: string) => {
+    if (
+      status === 'available' &&
+      autoCheckUpdate.value &&
+      !hasPromptedStartupUpdate.value &&
+      !showSettingsModal.value
+    ) {
+      hasPromptedStartupUpdate.value = true;
+      showStartupUpdateModal.value = true;
+    }
+  };
 
-  // Register update-status event listener for real-time progress
   try {
-    await refreshUpdateState();
+    const initialUpdate = await refreshUpdateState();
+    maybePromptStartupUpdate(initialUpdate?.status);
     unlistenUpdate = await listen('update-status', (event: any) => {
       if (event?.payload) {
         applyUpdateState(event.payload);
+        maybePromptStartupUpdate(event.payload.status);
       }
     });
   } catch (e) {
@@ -348,26 +399,38 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
   const isCtrlOrCmd = e.ctrlKey || e.metaKey;
   if (!isCtrlOrCmd) return;
 
+  // Never hijack shortcuts while a modal dialog is open
+  if (showSettingsModal.value || showStartupUpdateModal.value || showChangelogModal.value) {
+    return;
+  }
+
+  const target = e.target as HTMLElement | null;
+  const isEditable =
+    !!target &&
+    (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
+
+  const inTaskView = ['today', 'all', 'completed', 'calendar'].includes(activeCategory.value);
   const key = e.key.toLowerCase();
-  
+
   if (key === 'n') {
+    if (isEditable || activeCategory.value === 'ai-chat') return;
     e.preventDefault();
     if (activeCategory.value === 'notes') handleAddNoteClick();
     else handleAddTaskClick();
   } else if (key === 's') {
+    if (!inTaskView) return;
     e.preventDefault();
     window.dispatchEvent(new CustomEvent('app-save-shortcut'));
   } else if (key === 'e') {
+    if (isEditable || !inTaskView || !selectedTaskId.value) return;
     e.preventDefault();
-    if (selectedTaskId.value) {
-      window.dispatchEvent(new CustomEvent('app-edit-shortcut'));
-    }
+    window.dispatchEvent(new CustomEvent('app-edit-shortcut'));
   } else if (key === 'd') {
+    if (isEditable || !inTaskView || !selectedTaskId.value) return;
     e.preventDefault();
-    if (selectedTaskId.value) {
-      deleteTask(selectedTaskId.value);
-    }
+    deleteTask(selectedTaskId.value);
   } else if (key === 'w') {
+    if (!inTaskView) return;
     e.preventDefault();
     if (showInlineCreate.value) {
       showInlineCreate.value = false;
@@ -382,6 +445,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (checkInterval) clearInterval(checkInterval);
+  if (undoToastTimer) clearTimeout(undoToastTimer);
   if (unlistenUpdate) unlistenUpdate();
   if (unlistenTodos) unlistenTodos();
   if (unlistenJump) unlistenJump();
@@ -394,8 +458,8 @@ onUnmounted(() => {
 
 const formatSingleTime = (dateStr?: string) => {
   if (!dateStr) return '';
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return dateStr;
+  const d = parseLocalDate(dateStr);
+  if (!d) return dateStr;
   const now = nowRef.value;
   
   const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
@@ -424,7 +488,7 @@ const formatTimeText = (dateStr?: string, startDateStr?: string) => {
   return formatSingleTime(dateStr || startDateStr);
 };
 
-const updateTimeTexts = () => {
+const updateTimeTexts = (persistIfChanged = true) => {
   let changed = false;
   todos.value.forEach(task => {
     if (task.dueDate || task.startTime) {
@@ -435,7 +499,7 @@ const updateTimeTexts = () => {
       }
     }
   });
-  if (changed) {
+  if (changed && persistIfChanged && !todosLoadBlocked.value) {
     saveTodos();
   }
 };
@@ -443,7 +507,7 @@ const updateTimeTexts = () => {
 const toggleComplete = (task: Todo) => {
   task.completed = !task.completed;
   if (task.completed) {
-    task.completedAt = toYYYYMMDD(nowRef.value);
+    task.completedAt = new Date().toISOString();
   } else {
     delete task.completedAt;
   }
@@ -452,9 +516,24 @@ const toggleComplete = (task: Todo) => {
 
 const deleteTask = (id: string) => {
   const index = filteredTodos.value.findIndex(t => t.id === id);
+  const target = todos.value.find(t => t.id === id);
+  if (!target) return;
+
+  const noteLinks = collectNoteLinksForTodos(new Set([id]));
+  recentlyDeletedStack.value.push({
+    tasks: [{ ...target }],
+    timestamp: Date.now(),
+    desc: `删除任务「${target.title}」`,
+    noteLinks,
+  });
+  if (recentlyDeletedStack.value.length > 20) {
+    recentlyDeletedStack.value.shift();
+  }
+
   todos.value = todos.value.filter(t => t.id !== id);
   saveTodos();
   if (unlinkNotesForTodos(new Set([id]))) saveNotes();
+  showUndoToast(`已删除「${target.title}」`);
 
   if (selectedTaskId.value === id) {
     const remaining = filteredTodos.value;
@@ -584,18 +663,6 @@ const handleInlineSave = (data: { title: string; description?: string; category?
   selectedTaskId.value = newTask.id;
   showInlineCreate.value = false;
 };
-
-const getCurrentNowISO = () => {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-};
-
-
 
 const normalizePriority = (p?: any): number | undefined => {
   if (p === undefined || p === null) return undefined;
@@ -866,9 +933,15 @@ const handleUpdateTaskFromAI = (data: {
           </div>
         </header>
 
+    <div v-if="storageError" class="storage-error-banner" role="alert">
+      <span>{{ storageError }}</span>
+      <button type="button" class="storage-retry-btn" @click="loadTodos">重试加载</button>
+    </div>
+
     <CalendarView 
       v-if="activeCategory === 'calendar'"
       :todos="todos"
+      :now="nowRef"
       :selectedTaskId="selectedTaskId"
       :showInlineCreate="showInlineCreate"
       :initialStartTime="initialStartTime"
@@ -884,6 +957,7 @@ const handleUpdateTaskFromAI = (data: {
     <div v-else-if="activeCategory === 'ai-chat'" class="ai-chat-page">
       <AIChatView
         :todos="todos"
+        :now="nowRef"
         @create-task="handleCreateTaskFromAI"
         @batch-create-tasks="handleBatchCreateTasksFromAI"
         @complete-task="handleCompleteTaskFromAI"
@@ -955,6 +1029,7 @@ const handleUpdateTaskFromAI = (data: {
               :key="task.id" 
               :data-task-id="task.id"
               :task="task" 
+              :now="nowRef"
               :isSelected="task.id === selectedTaskId"
               @select="selectedTaskId = $event"
               @toggle="toggleComplete" 
@@ -986,6 +1061,7 @@ const handleUpdateTaskFromAI = (data: {
     :update-info="pendingUpdate"
     :update-busy="updateBusy"
     :progress-percent="progressPercent"
+    :error-msg="updateError"
     @close="showStartupUpdateModal = false"
     @view-changelog="showStartupUpdateModal = false; showChangelogModal = true"
     @install="installUpdate"
@@ -995,9 +1071,70 @@ const handleUpdateTaskFromAI = (data: {
     :show="showChangelogModal"
     @close="showChangelogModal = false"
   />
+
+  <!-- 手动删除任务撤销提示 -->
+  <Transition name="fade">
+    <div v-if="undoToast.visible" class="undo-toast" role="status">
+      <span class="undo-toast-text">{{ undoToast.message }}</span>
+      <button type="button" class="undo-toast-btn" @click="handleUndoDeleteToast">撤销</button>
+    </div>
+  </Transition>
 </template>
 
 <style scoped>
+.storage-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: var(--danger-color, #ef4444);
+  font-size: 13px;
+}
+
+.storage-retry-btn {
+  flex-shrink: 0;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.undo-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
+  color: var(--text-main);
+  font-size: 13px;
+}
+
+.undo-toast-btn {
+  border: none;
+  background: var(--primary-color);
+  color: #fff;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 /* AI 助手页顶栏紧凑排版，带有与输入框顶部一致的精致分割横线 */
 .header.ai-chat-mode {
   margin-bottom: 0.75rem;

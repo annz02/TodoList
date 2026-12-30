@@ -12,6 +12,7 @@ defineProps<{
 const isMaximized = ref(false);
 const isStickyVisible = ref(true);
 let unlistenStickyVis: (() => void) | null = null;
+let unlistenResize: (() => void) | null = null;
 
 const minimizeWindow = () => getCurrentWindow().minimize();
 const toggleMaximize = async () => {
@@ -35,7 +36,7 @@ const toggleSticky = async () => {
 onMounted(async () => {
   try {
     isMaximized.value = await getCurrentWindow().isMaximized();
-    await getCurrentWindow().onResized(async () => {
+    unlistenResize = await getCurrentWindow().onResized(async () => {
       isMaximized.value = await getCurrentWindow().isMaximized();
     });
   } catch (e) {
@@ -63,6 +64,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  if (unlistenResize) {
+    unlistenResize();
+  }
   if (unlistenStickyVis) {
     unlistenStickyVis();
   }

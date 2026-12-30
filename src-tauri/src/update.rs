@@ -1,4 +1,6 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use reqwest::header::{ACCEPT, USER_AGENT};
@@ -47,22 +49,9 @@ impl UpdateStatus {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UpdateDebugStatePayload {
-    pub(crate) status: String,
-    pub(crate) latest_version: Option<String>,
-    pub(crate) body: Option<String>,
-    pub(crate) published_at: Option<String>,
-    pub(crate) downloaded_bytes: Option<u64>,
-    pub(crate) content_length: Option<u64>,
-    pub(crate) error: Option<String>,
-}
-
 pub(crate) struct UpdateState {
     pub(crate) status: std::sync::Mutex<UpdateStatus>,
     pub(crate) pending: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
-    pub(crate) debug_override: std::sync::Mutex<Option<UpdateStatus>>,
 }
 
 impl UpdateState {
@@ -70,9 +59,12 @@ impl UpdateState {
         Self {
             status: std::sync::Mutex::new(UpdateStatus::idle(current_version)),
             pending: std::sync::Mutex::new(None),
-            debug_override: std::sync::Mutex::new(None),
         }
     }
+}
+
+fn lock_unpoisoned<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────
@@ -81,7 +73,6 @@ impl UpdateState {
 enum CheckSource {
     Startup,
     Manual,
-    Recovery,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,7 +83,7 @@ struct GithubRelease {
 }
 
 fn emit_status(app: &AppHandle, state: &Arc<UpdateState>, next: UpdateStatus) -> UpdateStatus {
-    *state.status.lock().unwrap() = next.clone();
+    *lock_unpoisoned(&state.status) = next.clone();
     let _ = app.emit(UPDATE_STATUS_EVENT, &next);
     next
 }
@@ -156,7 +147,9 @@ async fn fetch_aggregated_release_notes(
     latest_version: &str,
     latest_body: Option<&str>,
 ) -> Result<Option<String>> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
     let releases = client
         .get(GITHUB_RELEASES_API_URL)
         .header(ACCEPT, GITHUB_RELEASES_ACCEPT)
@@ -175,51 +168,11 @@ async fn fetch_aggregated_release_notes(
     ))
 }
 
-// ── Debug override ────────────────────────────────────────────────────────
-
-fn active_debug_status(state: &Arc<UpdateState>) -> Option<UpdateStatus> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    state.debug_override.lock().unwrap().clone()
-}
-
-fn build_debug_status(
-    app: &AppHandle,
-    payload: UpdateDebugStatePayload,
-) -> Result<UpdateStatus, String> {
-    let status = payload.status.trim().to_string();
-    if !matches!(
-        status.as_str(),
-        "idle" | "checking" | "available" | "downloading" | "downloaded" | "up_to_date" | "error"
-    ) {
-        return Err("invalid_update_debug_status".into());
-    }
-
-    Ok(UpdateStatus {
-        status,
-        current_version: version_of(app),
-        latest_version: payload.latest_version,
-        body: payload.body,
-        published_at: payload.published_at,
-        downloaded_bytes: payload.downloaded_bytes,
-        content_length: payload.content_length,
-        error: payload.error,
-    })
-}
-
 // ── Public API ────────────────────────────────────────────────────────────
 
 pub(crate) fn spawn_startup_check(app: AppHandle, state: Arc<UpdateState>) {
     tauri::async_runtime::spawn(async move {
         let _ = check_for_updates_inner(app, state, CheckSource::Startup, false).await;
-    });
-}
-
-#[allow(dead_code)]
-pub(crate) fn spawn_manual_check(app: AppHandle, state: Arc<UpdateState>) {
-    tauri::async_runtime::spawn(async move {
-        let _ = check_for_updates_inner(app, state, CheckSource::Manual, false).await;
     });
 }
 
@@ -229,14 +182,8 @@ async fn check_for_updates_inner(
     source: CheckSource,
     force: bool,
 ) -> Result<UpdateStatus> {
-    // Debug override takes priority
-    if let Some(next) = active_debug_status(&state) {
-        *state.pending.lock().unwrap() = None;
-        return Ok(emit_status(&app, &state, next));
-    }
-
     // Idempotent guard
-    let current = state.status.lock().unwrap().clone();
+    let current = lock_unpoisoned(&state.status).clone();
     if !force && matches!(current.status.as_str(), "checking" | "downloading") {
         return Ok(current);
     }
@@ -257,12 +204,6 @@ async fn check_for_updates_inner(
     );
 
     let result = app.updater()?.check().await;
-
-    // Re-check debug override (might have been set during check)
-    if let Some(next) = active_debug_status(&state) {
-        *state.pending.lock().unwrap() = None;
-        return Ok(emit_status(&app, &state, next));
-    }
 
     match result {
         Ok(Some(update)) => {
@@ -289,11 +230,11 @@ async fn check_for_updates_inner(
                 content_length: None,
                 error: None,
             };
-            *state.pending.lock().unwrap() = Some(update);
+            *lock_unpoisoned(&state.pending) = Some(update);
             Ok(emit_status(&app, &state, next))
         }
         Ok(None) => {
-            *state.pending.lock().unwrap() = None;
+            *lock_unpoisoned(&state.pending) = None;
             Ok(emit_status(
                 &app,
                 &state,
@@ -310,7 +251,7 @@ async fn check_for_updates_inner(
             ))
         }
         Err(error) => {
-            *state.pending.lock().unwrap() = None;
+            *lock_unpoisoned(&state.pending) = None;
             // Startup check: silent fallback to idle, don't bother the user
             if matches!(source, CheckSource::Startup) {
                 return Ok(emit_status(
@@ -343,7 +284,7 @@ async fn check_for_updates_inner(
 pub(crate) fn get_update_state(
     state: State<'_, Arc<UpdateState>>,
 ) -> Result<UpdateStatus, String> {
-    Ok(state.status.lock().unwrap().clone())
+    Ok(lock_unpoisoned(&state.status).clone())
 }
 
 #[tauri::command]
@@ -363,36 +304,20 @@ pub(crate) async fn install_update(
 ) -> Result<UpdateStatus, String> {
     let upd_state = state.inner().clone();
 
-    // Debug mode: pretend download completed
-    if cfg!(debug_assertions) && active_debug_status(&upd_state).is_some() {
-        let current = upd_state.status.lock().unwrap().clone();
-        let downloaded_bytes = current
-            .downloaded_bytes
-            .or(current.content_length)
-            .or(Some(100));
-        let downloaded_status = UpdateStatus {
-            status: "downloaded".into(),
-            current_version: version_of(&app),
-            latest_version: current.latest_version,
-            body: current.body,
-            published_at: current.published_at,
-            downloaded_bytes,
-            content_length: current.content_length.or(downloaded_bytes),
-            error: None,
-        };
-        return Ok(emit_status(&app, &upd_state, downloaded_status));
-    }
-
-    let pending = upd_state
-        .pending
-        .lock()
-        .unwrap()
+    let pending = lock_unpoisoned(&upd_state.pending)
         .take()
         .ok_or_else(|| "No update is ready to install".to_string())?;
 
-    let mut next = upd_state.status.lock().unwrap().clone();
+    let mut next = lock_unpoisoned(&upd_state.status).clone();
     if next.latest_version.is_none() {
         next.latest_version = Some(pending.version.clone());
+    }
+    // Preserve aggregated release notes when already present on state
+    if next.body.is_none() {
+        next.body = pending.body.clone();
+    }
+    if next.published_at.is_none() {
+        next.published_at = pending.date.as_ref().map(ToString::to_string);
     }
     next.status = "downloading".into();
     next.error = None;
@@ -402,23 +327,35 @@ pub(crate) async fn install_update(
 
     let app_for_progress = app.clone();
     let state_for_progress = upd_state.clone();
-    let latest_version = pending.version.clone();
-    let published_at = pending.date.as_ref().map(ToString::to_string);
-    let body = pending.body.clone();
-    let mut downloaded = 0u64;
+    let latest_version = next
+        .latest_version
+        .clone()
+        .unwrap_or_else(|| pending.version.clone());
+    let published_at = next.published_at.clone();
+    let aggregated_body = next.body.clone();
+
+    let downloaded_counter = Arc::new(AtomicU64::new(0));
+    let total_counter = Arc::new(AtomicU64::new(0));
+    let dl_ref = downloaded_counter.clone();
+    let total_ref = total_counter.clone();
 
     if let Err(error) = pending
         .download_and_install(
             move |chunk_length, content_length| {
-                downloaded += chunk_length as u64;
+                let total_dl = dl_ref.fetch_add(chunk_length as u64, Ordering::Relaxed)
+                    + chunk_length as u64;
+                if let Some(len) = content_length {
+                    total_ref.store(len as u64, Ordering::Relaxed);
+                }
+                let recorded_total = total_ref.load(Ordering::Relaxed);
                 let progress = UpdateStatus {
                     status: "downloading".into(),
                     current_version: version_of(&app_for_progress),
                     latest_version: Some(latest_version.clone()),
-                    body: body.clone(),
+                    body: aggregated_body.clone(),
                     published_at: published_at.clone(),
-                    downloaded_bytes: Some(downloaded),
-                    content_length: content_length.map(|value| value as u64),
+                    downloaded_bytes: Some(total_dl),
+                    content_length: (recorded_total > 0).then_some(recorded_total),
                     error: None,
                 };
                 emit_status(&app_for_progress, &state_for_progress, progress);
@@ -428,19 +365,31 @@ pub(crate) async fn install_update(
         .await
     {
         eprintln!("update install error: {error}");
-        return check_for_updates_inner(app, upd_state, CheckSource::Recovery, true)
-            .await
-            .map_err(|e| e.to_string());
+        // Keep pending update so the user can retry without re-checking, and surface the real error.
+        *lock_unpoisoned(&upd_state.pending) = Some(pending);
+        let failed_status = UpdateStatus {
+            status: "error".into(),
+            current_version: version_of(&app),
+            latest_version: next.latest_version,
+            body: next.body,
+            published_at: next.published_at,
+            downloaded_bytes: None,
+            content_length: None,
+            error: Some(format!("下载或安装更新失败: {error}")),
+        };
+        return Ok(emit_status(&app, &upd_state, failed_status));
     }
 
+    let final_dl = downloaded_counter.load(Ordering::Relaxed);
+    let final_total = total_counter.load(Ordering::Relaxed);
     let downloaded_status = UpdateStatus {
         status: "downloaded".into(),
         current_version: version_of(&app),
         latest_version: next.latest_version,
         body: next.body,
         published_at: next.published_at,
-        downloaded_bytes: next.downloaded_bytes,
-        content_length: next.content_length,
+        downloaded_bytes: Some(final_dl),
+        content_length: (final_total > 0).then_some(final_total).or(Some(final_dl)),
         error: None,
     };
 
@@ -455,35 +404,6 @@ pub(crate) async fn install_update(
         emit_status(&app, &upd_state, downloaded_status);
         app.restart();
     }
-}
-
-// Debug-only: inject fake update UI states without hitting real APIs.
-#[tauri::command]
-pub(crate) fn set_update_debug_state(
-    app: AppHandle,
-    state: State<'_, Arc<UpdateState>>,
-    payload: Option<UpdateDebugStatePayload>,
-) -> Result<UpdateStatus, String> {
-    if !cfg!(debug_assertions) {
-        return Err("update_debug_unavailable".into());
-    }
-
-    let upd_state = state.inner().clone();
-    *upd_state.pending.lock().unwrap() = None;
-
-    let next = match payload {
-        Some(payload) => {
-            let next = build_debug_status(&app, payload)?;
-            *upd_state.debug_override.lock().unwrap() = Some(next.clone());
-            next
-        }
-        None => {
-            *upd_state.debug_override.lock().unwrap() = None;
-            UpdateStatus::idle(version_of(&app))
-        }
-    };
-
-    Ok(emit_status(&app, &upd_state, next))
 }
 
 #[cfg(test)]

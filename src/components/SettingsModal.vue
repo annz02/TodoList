@@ -21,6 +21,7 @@ const {
   setAutoCheckUpdate,
   checkUpdate,
   pendingUpdate,
+  updateError,
   installUpdate,
   updateBusy,
   progressPercent
@@ -36,6 +37,7 @@ const {
   searchEngine,
   tavilyApiKey,
   bochaApiKey,
+  allowInsecureTls,
   setConnection,
   setModels,
   setStreaming,
@@ -43,6 +45,7 @@ const {
   setSearchEngine,
   setTavilyApiKey,
   setBochaApiKey,
+  setAllowInsecureTls,
 } = useAIConfig();
 
 const activeTab = ref<'general' | 'ai' | 'shortcuts'>(props.initialTab || 'general');
@@ -57,6 +60,7 @@ const draftWebSearch = ref(webSearch.value);
 const draftSearchEngine = ref(searchEngine.value);
 const draftTavilyKey = ref(tavilyApiKey.value);
 const draftBochaKey = ref(bochaApiKey.value);
+const draftAllowInsecureTls = ref(allowInsecureTls.value);
 const draftModels = ref<{ id: number; name: string }[]>(
   models.value.map((m) => ({ id: ++draftSeq, name: m })),
 );
@@ -70,6 +74,7 @@ const syncAIDrafts = () => {
   draftSearchEngine.value = searchEngine.value;
   draftTavilyKey.value = tavilyApiKey.value;
   draftBochaKey.value = bochaApiKey.value;
+  draftAllowInsecureTls.value = allowInsecureTls.value;
   draftModels.value = models.value.map((m) => ({ id: ++draftSeq, name: m }));
   saveSuccess.value = false;
 };
@@ -110,6 +115,7 @@ const handleSaveAIConfig = () => {
   setSearchEngine(draftSearchEngine.value);
   setTavilyApiKey(draftTavilyKey.value);
   setBochaApiKey(draftBochaKey.value);
+  setAllowInsecureTls(draftAllowInsecureTls.value);
   const names = draftModels.value
     .map((r) => r.name.trim())
     .filter((n) => n.length > 0);
@@ -493,6 +499,23 @@ const handleManualCheck = async () => {
                 </div>
               </div>
 
+              <!-- 企业内网自签名证书开关（默认关闭） -->
+              <div class="ai-card-row">
+                <div class="setting-info">
+                  <div class="info-text">
+                    <span class="card-title">允许自签名 TLS 证书</span>
+                    <span class="card-desc">仅限访问企业内网自签名网关时开启，公网环境建议保持关闭</span>
+                  </div>
+                </div>
+                <div
+                  class="toggle-switch"
+                  :class="{ active: draftAllowInsecureTls }"
+                  @click.stop="draftAllowInsecureTls = !draftAllowInsecureTls"
+                >
+                  <div class="toggle-knob"></div>
+                </div>
+              </div>
+
               <!-- 实时网络检索 -->
               <div class="ai-card-block">
                 <div class="ai-toggle-row">
@@ -591,6 +614,7 @@ const handleManualCheck = async () => {
     :update-info="pendingUpdate"
     :update-busy="updateBusy"
     :progress-percent="progressPercent"
+    :error-msg="updateError"
     @close="showUpdateModal = false"
     @view-changelog="showUpdateModal = false; showChangelogModal = true"
     @install="installUpdate"

@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use std::time::Duration;
+
+const MAX_WEBPAGE_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap against OOM
+const MAX_REDIRECT_HOPS: usize = 5;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SearchResult {
@@ -15,6 +19,86 @@ pub struct SearchOptions {
     pub api_key: Option<String>,
 }
 
+fn shared_search_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn shared_webpage_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("初始化网页抓取客户端失败: {}", e))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn shared_ai_client(allow_insecure_tls: bool) -> Result<&'static reqwest::Client, String> {
+    if allow_insecure_tls {
+        static INSECURE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        INSECURE_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(90))
+                    .danger_accept_invalid_certs(true)
+                    .build()
+                    .map_err(|e| format!("无法创建网络请求客户端: {}", e))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    } else {
+        static SECURE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        SECURE_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(90))
+                    .build()
+                    .map_err(|e| format!("无法创建网络请求客户端: {}", e))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+fn decode_numeric_entities(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find("&#") {
+        result.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(semi) = after.find(';') {
+            let token = &after[..semi];
+            let parsed = if let Some(hex) = token.strip_prefix('x').or_else(|| token.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else {
+                token.parse::<u32>().ok().and_then(char::from_u32)
+            };
+            if let Some(ch) = parsed {
+                result.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        result.push_str("&#");
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
 fn strip_html_tags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_tag = false;
@@ -23,22 +107,47 @@ fn strip_html_tags(input: &str) -> String {
             in_tag = true;
         } else if c == '>' {
             in_tag = false;
+            out.push(' ');
         } else if !in_tag {
             out.push(c);
         }
     }
-    out.replace("&nbsp;", " ")
+    let named = out
+        .replace("&nbsp;", " ")
         .replace("&ensp;", " ")
         .replace("&emsp;", " ")
         .replace("&quot;", "\"")
-        .replace("&amp;", "&")
+        .replace("&apos;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("&#0183;", "·")
-        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    decode_numeric_entities(&named)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn strip_block_tag_ci(html: &str, tag: &str) -> String {
+    let mut clean = html.to_string();
+    let open_needle = format!("<{}", tag);
+    let close_needle = format!("</{}>", tag);
+    loop {
+        let lower = clean.to_ascii_lowercase();
+        let Some(start) = lower.find(&open_needle) else {
+            break;
+        };
+        if let Some(rel_end) = lower[start..].find(&close_needle) {
+            let end = start + rel_end + close_needle.len();
+            if clean.is_char_boundary(start) && clean.is_char_boundary(end) {
+                clean.replace_range(start..end, " ");
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    clean
 }
 
 fn extract_tag_content(html: &str, tag: &str) -> Option<String> {
@@ -105,7 +214,6 @@ async fn fetch_weather(client: &reqwest::Client, city: &str) -> Option<SearchRes
     let wind_speed = cur.get("windspeedKmph")?.as_str().unwrap_or("--");
     let wind_dir = cur.get("winddir16Point")?.as_str().unwrap_or("");
 
-    // Description
     let desc = cur
         .get("lang_zh")
         .and_then(|v| v.get(0))
@@ -119,13 +227,24 @@ async fn fetch_weather(client: &reqwest::Client, city: &str) -> Option<SearchRes
         })
         .unwrap_or("晴");
 
-    // Weather forecast for today
     let today_w = json.get("weather").and_then(|v| v.get(0));
-    let max_temp = today_w.and_then(|w| w.get("maxtempC")).and_then(|v| v.as_str()).unwrap_or(temp_c);
-    let min_temp = today_w.and_then(|w| w.get("mintempC")).and_then(|v| v.as_str()).unwrap_or(temp_c);
+    let max_temp = today_w
+        .and_then(|w| w.get("maxtempC"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(temp_c);
+    let min_temp = today_w
+        .and_then(|w| w.get("mintempC"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(temp_c);
     let astronomy = today_w.and_then(|w| w.get("astronomy")).and_then(|v| v.get(0));
-    let sunrise = astronomy.and_then(|a| a.get("sunrise")).and_then(|v| v.as_str()).unwrap_or("");
-    let sunset = astronomy.and_then(|a| a.get("sunset")).and_then(|v| v.as_str()).unwrap_or("");
+    let sunrise = astronomy
+        .and_then(|a| a.get("sunrise"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let sunset = astronomy
+        .and_then(|a| a.get("sunset"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
     let mut snippet = format!(
         "【{}实时天气】：当前气温 {}℃，天气状况：{}，今日气温范围 {}℃ ~ {}℃，相对湿度 {}%，风速 {} km/h（{}）。",
@@ -387,11 +506,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
         return Ok(Vec::new());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-
+    let client = shared_search_client()?;
     let opts = options.unwrap_or_default();
     let mut results = Vec::new();
 
@@ -402,7 +517,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
         || trimmed.contains("市值");
     if let Some((prefix, code)) = detect_stock_code(trimmed) {
         if is_stock_query || trimmed.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
-            if let Some(stock_res) = fetch_stock_quote(&client, prefix, &code).await {
+            if let Some(stock_res) = fetch_stock_quote(client, prefix, &code).await {
                 results.push(stock_res);
             }
         }
@@ -416,7 +531,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
         || trimmed.contains("预报");
     if is_weather_query {
         if let Some(city) = detect_city(trimmed) {
-            if let Some(weather_res) = fetch_weather(&client, city).await {
+            if let Some(weather_res) = fetch_weather(client, city).await {
                 results.push(weather_res);
             }
         }
@@ -427,7 +542,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
     let key = opts.api_key.as_deref().unwrap_or("").trim();
 
     if engine == "bocha" && !key.is_empty() {
-        match search_bocha(&client, trimmed, key).await {
+        match search_bocha(client, trimmed, key).await {
             Ok(bocha_res) if !bocha_res.is_empty() => {
                 results.extend(bocha_res);
                 return Ok(results);
@@ -435,7 +550,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
             _ => {}
         }
     } else if engine == "tavily" && !key.is_empty() {
-        match search_tavily(&client, trimmed, key).await {
+        match search_tavily(client, trimmed, key).await {
             Ok(tavily_res) if !tavily_res.is_empty() => {
                 results.extend(tavily_res);
                 return Ok(results);
@@ -445,7 +560,7 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
     }
 
     // 4. Default / Fallback: Bing Search
-    match search_bing(&client, trimmed).await {
+    match search_bing(client, trimmed).await {
         Ok(bing_results) => {
             results.extend(bing_results);
         }
@@ -462,58 +577,108 @@ pub async fn web_search(query: String, options: Option<SearchOptions>) -> Result
 // ----------------------------------------------------
 // 5. Anti-SSRF Security Guard
 // ----------------------------------------------------
-fn is_public_url(url: &str) -> std::result::Result<(), String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL 解析失败: {}", e))?;
-    if !(parsed.scheme() == "http" || parsed.scheme() == "https") {
-        return Err("仅允许访问 http/https 链接".into());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "URL 缺少主机名".to_string())?;
-
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err("不允许访问内网/本机地址".into());
-        }
-        return Ok(());
-    }
-
-    use std::net::ToSocketAddrs;
-    let addr_port = format!("{}:443", host);
-    let resolved = addr_port
-        .to_socket_addrs()
-        .map_err(|e| format!("主机解析失败: {}", e))?;
-    for sa in resolved {
-        if !is_public_ip(sa.ip()) {
-            return Err("目标地址包含内网/本机地址，已阻止访问".into());
-        }
-    }
-    Ok(())
-}
-
 fn is_public_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
             !(v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_broadcast()
                 || v4.is_unspecified()
                 || v4.is_multicast()
-                || (v4.octets()[0] == 100 && v4.octets()[1] & 0b1100_0000 == 0b0100_0000)
-                || (v4.octets()[0] == 192 && v4.octets()[1] == 0))
+                || a == 0 // 0.0.0.0/8 "this network"
+                || (a == 100 && (b & 0b1100_0000) == 0b0100_0000) // CGNAT 100.64.0.0/10
+                || (a == 192 && b == 0 && (c == 0 || c == 2)) // IETF / TEST-NET-1
+                || (a == 198 && (b == 18 || b == 19)) // Benchmarking 198.18.0.0/15
+                || (a == 198 && b == 51 && c == 100) // TEST-NET-2
+                || (a == 203 && b == 0 && c == 113)) // TEST-NET-3
         }
         std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00 == 0xfc00))
+                || (seg0 & 0xfe00 == 0xfc00) // Unique local fc00::/7
+                || (seg0 & 0xffc0 == 0xfe80) // Link-local fe80::/10
+                || (seg0 & 0xffc0 == 0xfec0)) // Site-local fec0::/10
         }
     }
 }
 
+async fn validate_public_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL 解析失败: {}", e))?;
+    if !(parsed.scheme() == "http" || parsed.scheme() == "https") {
+        return Err("仅允许访问 http/https 链接".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL 缺少主机名".to_string())?
+        .to_string();
+
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
+        return Err("不允许访问本机地址".into());
+    }
+
+    // Strip IPv6 brackets when parsing literal IP
+    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err("不允许访问内网/本机地址".into());
+        }
+        return Ok(parsed);
+    }
+
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addr_port = format!("{}:{}", host, port);
+    let ips = tauri::async_runtime::spawn_blocking(move || {
+        use std::net::ToSocketAddrs;
+        addr_port
+            .to_socket_addrs()
+            .map(|iter| iter.map(|sa| sa.ip()).collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| format!("主机解析任务失败: {}", e))?
+    .map_err(|e| format!("主机解析失败: {}", e))?;
+
+    if ips.is_empty() {
+        return Err("无法解析目标主机地址".into());
+    }
+    for ip in ips {
+        if !is_public_ip(ip) {
+            return Err("目标地址包含内网/本机地址，已阻止访问".into());
+        }
+    }
+    Ok(parsed)
+}
+
+async fn read_body_limited(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            return Err("目标网页体积过大，已取消读取".into());
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取网页失败: {}", e))?
+    {
+        if buf.len() + chunk.len() > max_bytes {
+            let remain = max_bytes.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..remain]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 // ----------------------------------------------------
-// 6. Deep Webpage Reader (Jina Reader + Local Fallback)
+// 6. Deep Webpage Reader (Direct Local Fetch with SSRF Redirect Guard)
 // ----------------------------------------------------
 #[tauri::command]
 pub async fn fetch_webpage(url: String) -> Result<String, String> {
@@ -522,69 +687,51 @@ pub async fn fetch_webpage(url: String) -> Result<String, String> {
         return Ok(String::new());
     }
 
-    is_public_url(&trimmed)?;
+    let client = shared_webpage_client()?;
+    let mut current_url = validate_public_url(trimmed).await?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut final_resp: Option<reqwest::Response> = None;
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        let resp = client
+            .get(current_url.clone())
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .send()
+            .await
+            .map_err(|e| format!("请求失败: {}", e))?;
 
-    // 1. High-fidelity extraction via Jina Reader (cleans DOM, strips ads, returns Markdown)
-    let jina_url = format!("https://r.jina.ai/{}", trimmed);
-    if let Ok(jina_resp) = client
-        .get(&jina_url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        .send()
-        .await
-    {
-        if jina_resp.status().is_success() {
-            if let Ok(jina_text) = jina_resp.text().await {
-                let content = if let Some(pos) = jina_text.find("Markdown Content:") {
-                    jina_text[pos + "Markdown Content:".len()..].trim()
-                } else {
-                    jina_text.trim()
-                };
-
-                if content.len() > 100 {
-                    let text = content.to_string();
-                    if text.chars().count() > 3500 {
-                        let truncated: String = text.chars().take(3500).collect();
-                        return Ok(format!("{}...\n(正文已截断)", truncated));
-                    } else {
-                        return Ok(text);
-                    }
-                }
-            }
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "重定向响应缺少 Location 头".to_string())?;
+            let next_url = current_url
+                .join(loc)
+                .map_err(|e| format!("无效的重定向地址: {}", e))?;
+            current_url = validate_public_url(next_url.as_str()).await?;
+            continue;
         }
+
+        final_resp = Some(resp);
+        break;
     }
 
-    // 2. Resilient local fallback: direct HTTP scrape + tag cleaning
-    let resp = client
-        .get(trimmed)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-        .send()
-        .await
-        .map_err(|e| format!("请求失败: {}", e))?;
+    let resp = final_resp.ok_or_else(|| "重定向次数过多，已停止访问".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("网页返回错误状态: HTTP {}", resp.status().as_u16()));
+    }
 
-    let html = resp.text().await.map_err(|e| format!("读取网页失败: {}", e))?;
+    let html = read_body_limited(resp, MAX_WEBPAGE_BYTES).await?;
 
-    // Remove scripts, styles, header, nav, footer
     let mut clean = html;
-    for tag in &["script", "style", "nav", "footer", "header"] {
-        let open_tag = format!("<{}", tag);
-        let close_tag = format!("</{}>", tag);
-        while let Some(start) = clean.find(&open_tag) {
-            if let Some(end) = clean[start..].find(&close_tag) {
-                clean.replace_range(start..start + end + close_tag.len(), " ");
-            } else {
-                break;
-            }
-        }
+    for tag in &["script", "style", "noscript", "svg", "nav", "footer", "header"] {
+        clean = strip_block_tag_ci(&clean, tag);
     }
 
     let text = strip_html_tags(&clean);
-    if text.chars().count() > 2500 {
-        let truncated: String = text.chars().take(2500).collect();
+    if text.chars().count() > 3500 {
+        let truncated: String = text.chars().take(3500).collect();
         Ok(format!("{}...\n(正文已截断)", truncated))
     } else {
         Ok(text)
@@ -595,15 +742,22 @@ pub async fn fetch_webpage(url: String) -> Result<String, String> {
 // 7. AI Chat HTTP Proxy (bypasses browser CORS & CSP restrictions)
 // ----------------------------------------------------
 #[tauri::command]
-pub async fn ai_chat_proxy(url: String, api_key: String, body: String) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .map_err(|e| format!("无法创建网络请求客户端: {}", e))?;
+pub async fn ai_chat_proxy(
+    url: String,
+    api_key: String,
+    body: String,
+    allow_insecure_tls: Option<bool>,
+) -> Result<String, String> {
+    let trimmed_url = url.trim();
+    let parsed = reqwest::Url::parse(trimmed_url).map_err(|e| format!("请求地址无效: {}", e))?;
+    if !(parsed.scheme() == "http" || parsed.scheme() == "https") {
+        return Err("AI 请求地址仅支持 http/https 协议".into());
+    }
+
+    let client = shared_ai_client(allow_insecure_tls.unwrap_or(false))?;
 
     let mut req = client
-        .post(&url)
+        .post(parsed)
         .header("Content-Type", "application/json");
 
     let trimmed_key = api_key.trim();
@@ -625,4 +779,47 @@ pub async fn ai_chat_proxy(url: String, api_key: String, body: String) -> Result
     }
 
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_public_ip, strip_html_tags};
+    use std::net::IpAddr;
+
+    #[test]
+    fn blocks_private_and_mapped_ips() {
+        let blocked = [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "0.1.2.3",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+        ];
+        for raw in blocked {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected {} to be blocked", raw);
+        }
+
+        let allowed = ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"];
+        for raw in allowed {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(is_public_ip(ip), "expected {} to be allowed", raw);
+        }
+    }
+
+    #[test]
+    fn decodes_numeric_html_entities() {
+        assert_eq!(strip_html_tags("<p>Hello&#32;&#x4E16;&#30028;&amp;!</p>"), "Hello 世界&!");
+    }
 }

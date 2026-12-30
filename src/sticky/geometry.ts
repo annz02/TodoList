@@ -104,15 +104,19 @@ export function dockLayout(anchor: DockAnchor, state: DockState, nRows: number, 
   const hLog = compactIdle ? COLLAPSED_H : dockHeightFor(state, nRows, loH, activeIdx);
 
   // Pin the window top yP to the idle rest pose top position so the window
-  // and the right tabs column NEVER jump or move vertically when opening.
+  // and the right tabs column NEVER jump vertically when opening, while clamping
+  // bottom edge inside the monitor work area so the note sheet never clips below taskbar.
   const idleHLog = dockHeightFor('idle', nRows, loH);
   const cyLog = loY + loH / 2;
   const idleHP = Math.max(1, Math.round(idleHLog * s));
-  const yP =
-    state === 'collapsed' || compactIdle || compactCreate
-      ? Math.max(Math.round(loY * s), Math.round(cyLog * s - Math.round(COLLAPSED_H * s) / 2))
-      : Math.max(Math.round(loY * s), Math.round(cyLog * s - idleHP / 2));
   const hP = Math.max(1, Math.round(hLog * s));
+  const waTopP = Math.round(loY * s);
+  const waBottomP = Math.round((loY + loH) * s);
+  const rawYP =
+    state === 'collapsed' || compactIdle || compactCreate
+      ? Math.round(cyLog * s - Math.round(COLLAPSED_H * s) / 2)
+      : Math.round(cyLog * s - idleHP / 2);
+  const yP = Math.max(waTopP, Math.min(rawYP, Math.max(waTopP, waBottomP - hP)));
 
   // Physical right edge pinned; left edge follows width.
   const wP = Math.max(1, Math.round(wLog * s));

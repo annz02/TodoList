@@ -14,7 +14,6 @@
     "core:window:allow-show",
     "core:window:allow-unminimize",
     "core:window:allow-set-focus",
-    "core:event:default",
-    "notification:default"
+    "core:event:default"
   ]
 }

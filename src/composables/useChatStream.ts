@@ -35,8 +35,6 @@ type SSEDelta =
   | { type: 'content'; text: string }
   | { type: 'tool_call'; delta: any };
 
-const decoder = new TextDecoder();
-
 /**
  * Normalizes user-configured LLM endpoint into a canonical base URL.
  * Automatically adds https:// (or http:// for localhost/IPs), strips trailing slashes,
@@ -64,11 +62,37 @@ export function normalizeEndpoint(raw: string): string {
   return s;
 }
 
+function parseSSELine(rawLine: string): SSEDelta[] {
+  const line = rawLine.replace(/\r$/, '');
+  if (!line.startsWith('data:')) return [];
+  const data = line.slice(5).trim();
+  if (!data || data === '[DONE]') return [];
+  try {
+    const json = JSON.parse(data);
+    const choice = json?.choices?.[0];
+    const delta = choice?.delta;
+    const out: SSEDelta[] = [];
+    if (delta?.content) {
+      out.push({ type: 'content', text: delta.content });
+    }
+    if (delta?.tool_calls && Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        out.push({ type: 'tool_call', delta: tc });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Reads an OpenAI/DeepSeek-compatible `stream:true` chat response body and
  * yields incremental text content or tool_calls deltas.
+ * Uses a per-stream TextDecoder so aborted multibyte UTF-8 chunks never corrupt future streams.
  */
 async function* streamSSE(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncGenerator<SSEDelta, void, unknown> {
+  const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
     const { done, value } = await reader.read();
@@ -78,27 +102,37 @@ async function* streamSSE(reader: ReadableStreamDefaultReader<Uint8Array>): Asyn
     while ((idx = buffer.indexOf('\n')) >= 0) {
       const raw = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
-      const line = raw.replace(/\r$/, '');
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') continue;
-      try {
-        const json = JSON.parse(data);
-        const choice = json?.choices?.[0];
-        const delta = choice?.delta;
-        if (delta?.content) {
-          yield { type: 'content', text: delta.content };
-        }
-        if (delta?.tool_calls && Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            yield { type: 'tool_call', delta: tc };
-          }
-        }
-      } catch {
-        /* skip malformed keep-alive frame */
+      for (const item of parseSSELine(raw)) {
+        yield item;
       }
     }
   }
+  // Flush final decoder bytes and any trailing non-newline-terminated SSE frame.
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const raw of buffer.split('\n')) {
+      for (const item of parseSSELine(raw)) {
+        yield item;
+      }
+    }
+  }
+}
+
+function finalizeToolCalls(
+  toolMap: Record<number, { id: string; name: string; args: string }>,
+): ChatToolCall[] | undefined {
+  const toolIndices = Object.keys(toolMap)
+    .map(Number)
+    .sort((a, b) => a - b);
+  if (toolIndices.length === 0) return undefined;
+  return toolIndices.map((i) => ({
+    id: toolMap[i].id || `call_${Date.now()}_${i}`,
+    type: 'function' as const,
+    function: {
+      name: toolMap[i].name,
+      arguments: toolMap[i].args,
+    },
+  }));
 }
 
 export function useChatStream() {
@@ -115,11 +149,22 @@ export function useChatStream() {
       messages: ChatMessage[];
       tools?: ToolDefinition[];
       stream?: boolean;
+      allowInsecureTls?: boolean;
       signal?: AbortSignal;
       onChunk: (chunk: string) => void;
     },
   ): Promise<ChatCompletionResult> {
-    const { endpoint, apiKey, model, messages, tools, stream = true, signal, onChunk } = opts;
+    const {
+      endpoint,
+      apiKey,
+      model,
+      messages,
+      tools,
+      stream = true,
+      allowInsecureTls = false,
+      signal,
+      onChunk,
+    } = opts;
     const payloadMessages = messages.filter((m) => m.role !== 'system' || m.content.trim() !== '');
     const base = normalizeEndpoint(endpoint);
     const targetUrl = `${base}/chat/completions`;
@@ -161,60 +206,61 @@ export function useChatStream() {
 
     // 1. Fallback channel: Tauri Rust backend native request (No CORS, No CSP, system proxy aware)
     if (browserFetchFailed || !response) {
-      const proxyResult = await invoke<string>('ai_chat_proxy', {
+      // In proxy fallback mode we receive the full response at once, so request non-streaming JSON
+      // to avoid buffering SSE chunks awkwardly unless server ignores `stream: false`.
+      const proxyPayload = { ...bodyPayload, stream: false };
+      const proxyPromise = invoke<string>('ai_chat_proxy', {
         url: targetUrl,
         apiKey,
-        body: JSON.stringify(bodyPayload),
-      }).catch((proxyErr: any) => {
-        const errStr = String(proxyErr?.message || proxyErr || '');
-        throw new Error(`连接模型服务失败（浏览器与后端双通道均无法连通）：${errStr}`);
+        body: JSON.stringify(proxyPayload),
+        allowInsecureTls,
       });
 
-      // Parse Rust proxy response
+      const proxyResult = await new Promise<string>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        proxyPromise
+          .then((res) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(res);
+          })
+          .catch((proxyErr: any) => {
+            signal?.removeEventListener('abort', onAbort);
+            const errStr = String(proxyErr?.message || proxyErr || '');
+            reject(new Error(`连接模型服务失败（浏览器与后端双通道均无法连通）：${errStr}`));
+          });
+      });
+
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      // Parse Rust proxy response (handles both SSE and plain JSON)
       if (proxyResult.includes('data:')) {
         let full = '';
         const toolMap: Record<number, { id: string; name: string; args: string }> = {};
         const lines = proxyResult.split('\n');
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const data = trimmed.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          try {
-            const json = JSON.parse(data);
-            const choice = json?.choices?.[0];
-            const delta = choice?.delta;
-            if (delta?.content) {
-              full += delta.content;
-              onChunk(delta.content);
+          for (const item of parseSSELine(line)) {
+            if (item.type === 'content') {
+              full += item.text;
+              onChunk(item.text);
+            } else {
+              const tc = item.delta;
+              const idx = tc.index ?? 0;
+              if (!toolMap[idx]) toolMap[idx] = { id: '', name: '', args: '' };
+              if (tc.id) toolMap[idx].id = tc.id;
+              if (tc.function?.name) toolMap[idx].name += tc.function.name;
+              if (tc.function?.arguments) toolMap[idx].args += tc.function.arguments;
             }
-            if (delta?.tool_calls && Array.isArray(delta.tool_calls)) {
-              for (const tc of delta.tool_calls) {
-                const idx = tc.index ?? 0;
-                if (!toolMap[idx]) toolMap[idx] = { id: '', name: '', args: '' };
-                if (tc.id) toolMap[idx].id = tc.id;
-                if (tc.function?.name) toolMap[idx].name += tc.function.name;
-                if (tc.function?.arguments) toolMap[idx].args += tc.function.arguments;
-              }
-            }
-          } catch {}
+          }
         }
-
-        const toolIndices = Object.keys(toolMap).map(Number);
-        let toolCalls: ChatToolCall[] | undefined;
-        if (toolIndices.length > 0) {
-          toolCalls = toolIndices.map((i) => ({
-            id: toolMap[i].id || `call_${Date.now()}_${i}`,
-            type: 'function' as const,
-            function: {
-              name: toolMap[i].name,
-              arguments: toolMap[i].args,
-            },
-          }));
-        }
-        return { content: full, toolCalls };
+        return { content: full, toolCalls: finalizeToolCalls(toolMap) };
       } else {
-        // Plain JSON response
         try {
           const json = JSON.parse(proxyResult);
           const choice = json?.choices?.[0];
@@ -292,20 +338,7 @@ export function useChatStream() {
       reader.releaseLock();
     }
 
-    const toolIndices = Object.keys(toolMap).map(Number);
-    let toolCalls: ChatToolCall[] | undefined;
-    if (toolIndices.length > 0) {
-      toolCalls = toolIndices.map((i) => ({
-        id: toolMap[i].id || `call_${Date.now()}_${i}`,
-        type: 'function' as const,
-        function: {
-          name: toolMap[i].name,
-          arguments: toolMap[i].args,
-        },
-      }));
-    }
-
-    return { content: full, toolCalls };
+    return { content: full, toolCalls: finalizeToolCalls(toolMap) };
   }
 
   return { sendChat };

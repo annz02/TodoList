@@ -24,7 +24,6 @@ anyhow = "1.0"
 log = "0.4"
 tauri = { version = "2.11.3", features = ["tray-icon", "image-png"] }
 tauri-plugin-log = "2"
-tauri-plugin-notification = "2.3.3"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = { version = "2", features = ["rustls-tls"], default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -33,7 +32,7 @@ rfd = "0.15"
 encoding_rs = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
 
 [profile.release]
 opt-level = "s"

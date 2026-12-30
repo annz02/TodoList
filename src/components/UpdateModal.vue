@@ -9,6 +9,8 @@ const props = defineProps<{
   updateBusy: boolean;
   /** Download progress 0-100, null = indeterminate */
   progressPercent: number | null;
+  /** Optional error message when update check/install fails */
+  errorMsg?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -60,15 +62,20 @@ const handleStartUpdate = () => {
           </div>
         </div>
 
-        <!-- 下载进度条（仅下载中显示） -->
-        <div v-if="updateBusy && progressPercent != null" class="progress-section">
+        <!-- 下载进度条（下载中显示，含不确定进度兜底） -->
+        <div v-if="updateBusy" class="progress-section">
           <div class="progress-info">
-            <span>{{ progressPercent >= 100 ? '下载完成，正在启动安装程序...' : '正在在应用内下载更新包...' }}</span>
-            <span>{{ progressPercent }}%</span>
+            <span>{{ progressPercent != null && progressPercent >= 100 ? '下载完成，正在启动安装程序...' : '正在在应用内下载更新包...' }}</span>
+            <span v-if="progressPercent != null">{{ progressPercent }}%</span>
           </div>
           <div class="progress-bar-bg">
-            <div class="progress-bar-fill" :style="{ width: `${Math.max(progressPercent, 5)}%` }"></div>
+            <div class="progress-bar-fill" :style="{ width: `${progressPercent != null ? Math.max(progressPercent, 5) : 35}%` }"></div>
           </div>
+        </div>
+
+        <!-- 安装/下载失败提示 -->
+        <div v-if="errorMsg && !updateBusy" class="update-error-box" role="alert">
+          {{ errorMsg }}
         </div>
 
         <!-- 底部按钮操作区 -->
@@ -261,6 +268,17 @@ const handleStartUpdate = () => {
   background: var(--primary-color, #3b82f6);
   border-radius: 4px;
   transition: width 0.2s ease;
+}
+
+.update-error-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #ef4444;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  word-break: break-word;
 }
 
 .update-footer {

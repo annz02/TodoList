@@ -360,6 +360,7 @@ async function startCreate() {
   }
 
   if (state.value === 'open') {
+    await flushPendingSave();
     await goState('create');
     await nextTick();
     titleInputRef.value?.focus();
@@ -374,8 +375,10 @@ function cancelCreate() {
 }
 
 async function saveNewNote() {
-  const title = editTitle.value.trim();
-  if (!title) return;
+  const rawTitle = editTitle.value.trim();
+  const rawContent = editContent.value.trim();
+  if (!rawTitle && !rawContent) return;
+  const title = rawTitle || '无标题便笺';
 
   const nowIso = new Date().toISOString();
   const newNote: Note = {
@@ -397,6 +400,7 @@ async function saveNewNote() {
 }
 
 async function togglePin(n: Note) {
+  await flushPendingSave();
   n.pinned = !n.pinned;
   await saveNotes();
   emit(EVENTS.notesChanged, { source: 'sticky' }).catch(() => {});
@@ -406,6 +410,11 @@ async function togglePin(n: Note) {
 
 
 async function deleteNote(n: Note) {
+  // Cancel any pending debounced autosave so it cannot fire during the leave animation.
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = undefined;
+  }
   const sequence = ++sheetSequence;
   sheetVisible.value = false;
   await wait(SHEET_LEAVE_MS);
@@ -419,20 +428,13 @@ async function deleteNote(n: Note) {
   await loadFromDisk(false);
 }
 
-// Turn the note into a real todo. The note is kept and linked via convertedTodoId.
+// Turn the note into a real todo atomically via Rust `append_todo` so concurrent
+// writes from the main window are never overwritten.
 async function convertToTodo(n: Note) {
   if (n.convertedTodoId) return;
+  await flushPendingSave();
 
   const now = new Date();
-  let todos: Todo[] = [];
-  try {
-    const data: string = await invoke('load_todos');
-    todos = JSON.parse(data);
-  } catch (e) {
-    console.error('Failed to load todos before conversion:', e);
-    return;
-  }
-
   const newTodo: Todo = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title: n.title || '无标题便笺',
@@ -442,9 +444,8 @@ async function convertToTodo(n: Note) {
     timeText: formatLocalTimeHHmm(now),
   };
 
-  todos.push(newTodo);
   try {
-    await invoke('save_todos', { data: JSON.stringify(todos) });
+    await invoke('append_todo', { todoJson: JSON.stringify(newTodo) });
     emit(EVENTS.todosChanged, { source: 'sticky' } as TodosChangedPayload).catch(() => {});
   } catch (e) {
     console.error('Failed to save converted todo:', e);
@@ -470,7 +471,10 @@ function openTodoInApp(todoId?: string) {
 }
 
 function collapseDock() {
-  transition('collapsed');
+  void (async () => {
+    await flushPendingSave();
+    await goState('collapsed');
+  })();
 }
 
 function expandDock() {
@@ -560,6 +564,7 @@ onMounted(async () => {
 
   try {
     unlistenCollapse = await listen(EVENTS.collapseSticky, async () => {
+      await flushPendingSave();
       if (state.value === 'collapsed') return;
 
       try {
@@ -814,7 +819,7 @@ onUnmounted(() => {
               </div>
 
               <div class="noty-action-pills">
-                <button class="pill-btn pill-save" :disabled="!editTitle.trim()" @click="saveNewNote">
+                <button class="pill-btn pill-save" :disabled="!editTitle.trim() && !editContent.trim()" @click="saveNewNote">
                   保存便笺
                 </button>
                 <button class="pill-btn" @click="cancelCreate">

@@ -1,4 +1,5 @@
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 // Configure marked with GitHub Flavored Markdown (tables, tasklists, autolinks)
 // and soft line breaks (breaks: true) so single newlines naturally create line breaks,
@@ -7,6 +8,34 @@ marked.setOptions({
   gfm: true,
   breaks: true,
 });
+
+const SAFE_LINK_RE = /^(?:https?:|mailto:)/i;
+
+// Enforce safe link attributes and block javascript:/data:/file: hrefs after sanitization.
+let hookInstalled = false;
+function ensureSanitizerHooks() {
+  if (hookInstalled || typeof window === 'undefined') return;
+  hookInstalled = true;
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A') {
+      const href = (node.getAttribute('href') || '').trim();
+      if (!SAFE_LINK_RE.test(href)) {
+        node.removeAttribute('href');
+      } else {
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+  });
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export function cleanDSMLTags(text: string): string {
   if (!text) return '';
@@ -65,8 +94,9 @@ function autoCloseMarkdown(text: string): string {
 }
 
 /**
- * Production-grade Markdown renderer powered by `marked`.
- * Supports full GFM (tables, blockquotes, nested lists, headings, inline code, code blocks).
+ * Production-grade sanitized Markdown renderer powered by `marked` + `DOMPurify`.
+ * Supports full GFM (tables, blockquotes, nested lists, headings, inline code, code blocks)
+ * while strictly blocking XSS payloads and unsafe URI schemes.
  */
 export function renderMarkdown(rawMd: string): string {
   if (!rawMd) return '';
@@ -76,10 +106,16 @@ export function renderMarkdown(rawMd: string): string {
   const readyMd = autoCloseMarkdown(cleaned);
 
   try {
+    ensureSanitizerHooks();
     const html = marked.parse(readyMd) as string;
-    return html;
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select', 'button', 'script'],
+      FORBID_ATTR: ['style'],
+      ALLOWED_URI_REGEXP: SAFE_LINK_RE,
+    });
   } catch (e) {
     console.warn('marked parse error:', e);
-    return cleaned;
+    return escapeHtml(cleaned);
   }
 }

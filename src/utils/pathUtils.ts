@@ -113,19 +113,6 @@ export function parsePathDisplay(rawPath?: string): ParsedPathInfo {
 }
 
 /**
- * Open path in system file manager (Explorer/Finder)
- */
-export async function openInExplorer(pathStr: string): Promise<boolean> {
-  try {
-    await invoke('open_path_in_explorer', { path: pathStr.trim() });
-    return true;
-  } catch (err) {
-    console.error('Failed to open path in explorer:', err);
-    return false;
-  }
-}
-
-/**
  * Open path in VS Code or code editor
  */
 export async function openInEditor(pathStr: string): Promise<boolean> {

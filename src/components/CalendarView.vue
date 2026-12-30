@@ -9,6 +9,7 @@ import { toYYYYMMDD } from '../utils/date';
 
 const props = defineProps<{
   todos: Todo[];
+  now?: Date;
   selectedTaskId: string | null;
   showInlineCreate?: boolean;
   initialStartTime?: string;
@@ -24,19 +25,14 @@ const emit = defineEmits<{
   (e: 'open-create', initialStartTime?: string): void;
 }>();
 
-// Date State
-const now = new Date();
-const currentYear = ref(now.getFullYear());
-const currentMonth = ref(now.getMonth()); // 0-11
+// Date State (reactive across midnight via `props.now`)
+const initialNow = props.now ?? new Date();
+const currentYear = ref(initialNow.getFullYear());
+const currentMonth = ref(initialNow.getMonth()); // 0-11
 
-const getTodayDateStr = () => {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
+const todayDateStr = computed(() => toYYYYMMDD(props.now ?? new Date()));
 
-const selectedDateStr = ref(getTodayDateStr());
+const selectedDateStr = ref(todayDateStr.value);
 
 const formatYYYYMMDD = (d: Date) => {
   const y = d.getFullYear();
@@ -64,9 +60,10 @@ const categoryPillStyle = (task: Todo) => {
 
 // Navigation
 const goToToday = () => {
-  currentYear.value = now.getFullYear();
-  currentMonth.value = now.getMonth();
-  selectedDateStr.value = getTodayDateStr();
+  const freshNow = props.now ?? new Date();
+  currentYear.value = freshNow.getFullYear();
+  currentMonth.value = freshNow.getMonth();
+  selectedDateStr.value = toYYYYMMDD(freshNow);
 };
 
 const prevMonth = () => {
@@ -163,7 +160,7 @@ const calendarGridCells = computed(() => {
       dateStr,
       dayNumber: dayNum,
       isCurrentMonth: false,
-      isToday: dateStr === getTodayDateStr(),
+      isToday: dateStr === todayDateStr.value,
       isSelected: dateStr === selectedDateStr.value,
       tasks: dayTasks,
       status: getDayStatus(dayTasks),
@@ -180,7 +177,7 @@ const calendarGridCells = computed(() => {
       dateStr,
       dayNumber: i,
       isCurrentMonth: true,
-      isToday: dateStr === getTodayDateStr(),
+      isToday: dateStr === todayDateStr.value,
       isSelected: dateStr === selectedDateStr.value,
       tasks: dayTasks,
       status: getDayStatus(dayTasks),
@@ -201,7 +198,7 @@ const calendarGridCells = computed(() => {
       dateStr,
       dayNumber: i,
       isCurrentMonth: false,
-      isToday: dateStr === getTodayDateStr(),
+      isToday: dateStr === todayDateStr.value,
       isSelected: dateStr === selectedDateStr.value,
       tasks: dayTasks,
       status: getDayStatus(dayTasks),
@@ -219,63 +216,80 @@ function getDayStatus(tasks: Todo[]): 'pending' | 'completed' | 'partial' | 'non
   return 'pending';
 }
 
-// Interactive Modals State
-const activeTaskDetail = ref<Todo | null>(null);
-const activeDayOverview = ref<{ dateStr: string; dateTitle: string; tasks: Todo[] } | null>(null);
+// Interactive Modals State — derived by ID / dateStr so edits, toggles, and deletes stay live
+const activeTaskDetailId = ref<string | null>(null);
+const activeDayOverviewDate = ref<string | null>(null);
+
+const activeTaskDetail = computed<Todo | null>(() =>
+  activeTaskDetailId.value
+    ? props.todos.find((t) => t.id === activeTaskDetailId.value) ?? null
+    : null,
+);
+
+const activeDayOverview = computed<{ dateStr: string; dateTitle: string; tasks: Todo[] } | null>(() => {
+  const dateStr = activeDayOverviewDate.value;
+  if (!dateStr) return null;
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const dateObj = new Date(year, month - 1, day);
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const dateTitle = `${year}年 ${month}月 ${day}日 ${weekdays[dateObj.getDay()]}`;
+  return {
+    dateStr,
+    dateTitle,
+    tasks: tasksByDateMap.value.get(dateStr) || [],
+  };
+});
 
 const openTaskCard = (event: MouseEvent | null, task: Todo) => {
   if (event) event.stopPropagation();
-  activeTaskDetail.value = task;
+  activeTaskDetailId.value = task.id;
   emit('select', task.id);
 };
 
 const handleUpdateDetail = (updated: Todo) => {
   emit('update-task', updated);
-  activeTaskDetail.value = updated;
 };
 
 const handleToggleDetail = (task: Todo) => {
+  // Parent App.vue mutates `task.completed` and persists; do NOT double-flip here.
   emit('toggle', task);
-  if (activeTaskDetail.value && activeTaskDetail.value.id === task.id) {
-    activeTaskDetail.value.completed = !activeTaskDetail.value.completed;
-  }
 };
 
 const handleDeleteDetail = (id: string) => {
   emit('delete', id);
-  activeTaskDetail.value = null;
+  activeTaskDetailId.value = null;
 };
 
-const handleDayCellClick = (cell: CalendarDayCell) => {
+const selectDayCell = (cell: CalendarDayCell) => {
   selectedDateStr.value = cell.dateStr;
   const [y, m] = cell.dateStr.split('-').map(Number);
   currentYear.value = y;
   currentMonth.value = m - 1;
+};
 
-  // Single-clicking blank cell area opens new task creation modal pre-filled with date
-  emit('open-create', `${cell.dateStr}T09:00`);
+const handleDayCellClick = (cell: CalendarDayCell) => {
+  selectDayCell(cell);
+  if (cell.tasks.length > 0) {
+    activeDayOverviewDate.value = cell.dateStr;
+  } else {
+    emit('open-create', `${cell.dateStr}T09:00`);
+  }
 };
 
 const handleDayDblClick = (cell: CalendarDayCell) => {
-  handleDayCellClick(cell);
+  selectDayCell(cell);
+  activeDayOverviewDate.value = null;
+  emit('open-create', `${cell.dateStr}T09:00`);
 };
 
 const handleMoreClick = (event: MouseEvent, cell: CalendarDayCell) => {
   event.stopPropagation();
-  const [year, month, day] = cell.dateStr.split('-').map(Number);
-  const dateObj = new Date(year, month - 1, day);
-  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-  const dateTitle = `${year}年 ${month}月 ${day}日 ${weekdays[dateObj.getDay()]}`;
-
-  activeDayOverview.value = {
-    dateStr: cell.dateStr,
-    dateTitle,
-    tasks: cell.tasks
-  };
+  selectDayCell(cell);
+  activeDayOverviewDate.value = cell.dateStr;
 };
 
 const handleCreateForDay = (dateStr: string) => {
-  activeDayOverview.value = null;
+  activeDayOverviewDate.value = null;
   emit('open-create', `${dateStr}T09:00`);
 };
 
@@ -416,10 +430,11 @@ const weekdaysHeader = [
 
     <!-- Modal 2: Task Detail & Edit Modal (Direct Card on Backdrop) -->
     <Transition name="fade">
-      <div v-if="activeTaskDetail" class="task-card-modal-backdrop" @click="activeTaskDetail = null">
+      <div v-if="activeTaskDetail" class="task-card-modal-backdrop" @click="activeTaskDetailId = null">
         <div class="direct-card-container" @click.stop>
           <TaskItem 
             :task="activeTaskDetail"
+            :now="now"
             :isSelected="true"
             @toggle="handleToggleDetail"
             @delete="handleDeleteDetail"
@@ -431,14 +446,14 @@ const weekdaysHeader = [
 
     <!-- Modal 3: Day Overview Modal -->
     <Transition name="fade">
-      <div v-if="activeDayOverview" class="task-card-modal-backdrop" @click="activeDayOverview = null">
+      <div v-if="activeDayOverview" class="task-card-modal-backdrop" @click="activeDayOverviewDate = null">
         <div class="modal-card-wrapper day-overview-wrapper" @click.stop>
           <div class="modal-card-header">
             <div class="header-title-group">
               <span class="modal-card-title">{{ activeDayOverview.dateTitle }}</span>
               <span class="count-badge">{{ activeDayOverview.tasks.length }} 个任务</span>
             </div>
-            <button class="modal-close-btn" @click="activeDayOverview = null" title="关闭">
+            <button class="modal-close-btn" @click="activeDayOverviewDate = null" title="关闭">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
@@ -448,6 +463,7 @@ const weekdaysHeader = [
               v-for="task in activeDayOverview.tasks" 
               :key="task.id" 
               :task="task" 
+              :now="now"
               :isSelected="task.id === selectedTaskId"
               @select="openTaskCard(null, task)"
               @toggle="emit('toggle', $event)"

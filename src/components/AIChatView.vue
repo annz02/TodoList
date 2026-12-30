@@ -8,8 +8,9 @@ import { useAIAssistant, cleanCommitSubject, getTodayDateStr, getDateStrOffset, 
 import { useChatStream, type ChatMessage, type ToolDefinition } from '../composables/useChatStream';
 import { useWebSearch } from '../composables/useWebSearch';
 import { renderMarkdown, cleanDSMLTags } from '../utils/markdown';
+import { toYYYYMMDD } from '../utils/date';
 
-const props = defineProps<{ todos: Todo[] }>();
+const props = defineProps<{ todos: Todo[]; now?: Date }>();
 const emit = defineEmits<{
   (e: 'create-task', task: { title: string; description?: string; category?: string; dueDate?: string; startTime?: string; priority?: number; gitUrl?: string; noTimeConfirmed?: boolean }): void;
   (e: 'batch-create-tasks', tasks: Array<{ title: string; description?: string; category?: string; dueDate?: string; startTime?: string; priority?: number; gitUrl?: string; noTimeConfirmed?: boolean }>): void;
@@ -35,7 +36,10 @@ const {
 } = useAIConfig();
 const { sendChat } = useChatStream();
 const { search, fetchWebpage } = useWebSearch();
-const assistant = useAIAssistant(computed(() => props.todos));
+const assistant = useAIAssistant(
+  computed(() => props.todos),
+  computed(() => props.now ?? new Date()),
+);
 
 const getCurrentNowISO = () => {
   const d = new Date();
@@ -477,7 +481,8 @@ function matchesDateRange(t: Todo, dateRange?: string, now: Date = new Date()): 
     return true;
   }
 
-  const getDayStr = (iso?: string) => (iso ? iso.slice(0, 10) : '');
+  // Convert ISO / local timestamps in local timezone so UTC midnight offsets never shift a day.
+  const getDayStr = (iso?: string) => toYYYYMMDD(iso);
   const taskStart = getDayStr(t.startTime);
   const taskDue = getDayStr(t.dueDate);
   const taskCompleted = getDayStr(t.completedAt);
@@ -560,6 +565,8 @@ function findMatchingTasks(tasks: Todo[], query: string): MatchResult {
 
 // Whether the in-place model dropdown in the chat footer is open.
 const modelPickerOpen = ref(false);
+const histWrapRef = ref<HTMLElement | null>(null);
+const modelWrapRef = ref<HTMLElement | null>(null);
 
 const activeModelName = computed(() => connection.value.model);
 
@@ -586,6 +593,35 @@ const openUrl = async (url: string) => {
     await invoke('open_url', { url: raw });
   } catch {
     window.open(raw, '_blank');
+  }
+};
+
+// Intercept clicks on links rendered inside sanitized Markdown so WebView never navigates away.
+const handleMarkdownClick = (e: MouseEvent) => {
+  const target = e.target as HTMLElement | null;
+  const anchor = target?.closest('a') as HTMLAnchorElement | null;
+  if (!anchor) return;
+  const href = (anchor.getAttribute('href') || '').trim();
+  e.preventDefault();
+  if (/^https?:\/\//i.test(href)) {
+    void openUrl(href);
+  }
+};
+
+const handleDocumentClick = (e: MouseEvent) => {
+  const target = e.target as Node | null;
+  if (historyOpen.value && histWrapRef.value && target && !histWrapRef.value.contains(target)) {
+    historyOpen.value = false;
+  }
+  if (modelPickerOpen.value && modelWrapRef.value && target && !modelWrapRef.value.contains(target)) {
+    modelPickerOpen.value = false;
+  }
+};
+
+const handleGlobalEsc = (e: KeyboardEvent) => {
+  if (e.key === 'Escape') {
+    historyOpen.value = false;
+    modelPickerOpen.value = false;
   }
 };
 
@@ -641,10 +677,17 @@ onMounted(() => {
     });
     resizeObserver.observe(chatContainerEl.value);
   }
+  document.addEventListener('click', handleDocumentClick);
+  window.addEventListener('keydown', handleGlobalEsc);
   scrollToBottom(true);
 });
 
 onUnmounted(() => {
+  // Abort any in-flight generation so switching views never mutates/emits after unmount.
+  abortCtrl.value?.abort();
+  abortCtrl.value = null;
+  document.removeEventListener('click', handleDocumentClick);
+  window.removeEventListener('keydown', handleGlobalEsc);
   if (resizeObserver) {
     resizeObserver.disconnect();
     resizeObserver = null;
@@ -723,6 +766,7 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
         messages: conversation,
         tools,
         stream,
+        allowInsecureTls: cfg.allowInsecureTls,
         signal: ctrl.signal,
         onChunk: (chunk) => {
           tail.content += chunk;
@@ -1004,29 +1048,77 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
             });
           } else if (matchRes.match) {
             const target = matchRes.match;
-            emit('update-task', {
-              taskTitleOrId: target.id,
-              newTitle: newTitle || undefined,
-              newCategory: newCategory || undefined,
-              newStartTime: newStartTime || undefined,
-              newDueDate: newDueDate || undefined,
-              newPriority: newPriority !== undefined ? newPriority : undefined,
-              newDescription: hasNewDescription ? newDescription : undefined,
-              newGitUrl: hasNewGitUrl ? newGitUrl : undefined,
-            });
-            step.status = 'done';
-            step.title = `已修改待办任务：「${newTitle || target.title}」`;
-            await scrollToBottom();
+            const hasNewStart = Object.prototype.hasOwnProperty.call(args, 'newStartTime');
+            const hasNewDue = Object.prototype.hasOwnProperty.call(args, 'newDueDate');
+            const parsedNewStart = hasNewStart
+              ? (newStartTime ? normalizeAIDateTime(newStartTime) : '')
+              : undefined;
+            const parsedNewDue = hasNewDue
+              ? (newDueDate ? normalizeAIDateTime(newDueDate) : '')
+              : undefined;
 
-            conversation.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              name: toolName,
-              content: JSON.stringify({
-                success: true,
-                message: `待办任务「${target.title}」已成功更新！${newTitle ? `新标题：${newTitle}；` : ''}${hasNewDescription ? `详情：${newDescription || '已清空'}；` : ''}${hasNewGitUrl ? `代码路径：${newGitUrl || '已清除'}；` : ''}${newCategory ? `新分类：${newCategory}；` : ''}${newDueDate ? `新截止时间：${newDueDate}；` : ''}${newPriority ? `新优先级：${newPriority === 3 ? '高' : newPriority === 2 ? '中' : '低'}；` : ''}`,
-              }),
-            });
+            if (hasNewStart && newStartTime && !parsedNewStart) {
+              step.status = 'error';
+              step.title = `修改失败：开始时间格式无效`;
+              await scrollToBottom();
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({ success: false, error: `开始时间格式无效：${newStartTime}` }),
+              });
+            } else if (hasNewDue && newDueDate && !parsedNewDue) {
+              step.status = 'error';
+              step.title = `修改失败：截止时间格式无效`;
+              await scrollToBottom();
+              conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: JSON.stringify({ success: false, error: `截止时间格式无效：${newDueDate}` }),
+              });
+            } else {
+              const effStart = parsedNewStart !== undefined ? parsedNewStart : target.startTime;
+              const effDue = parsedNewDue !== undefined ? parsedNewDue : target.dueDate;
+              if (effStart && effDue && effDue < effStart) {
+                step.status = 'error';
+                step.title = '修改失败：结束时间不能早于开始时间';
+                await scrollToBottom();
+                conversation.push({
+                  role: 'tool',
+                  tool_call_id: call.id,
+                  name: toolName,
+                  content: JSON.stringify({
+                    success: false,
+                    error: '结束时间不能早于开始时间',
+                  }),
+                });
+              } else {
+                emit('update-task', {
+                  taskTitleOrId: target.id,
+                  newTitle: newTitle || undefined,
+                  newCategory: newCategory || undefined,
+                  newStartTime: parsedNewStart,
+                  newDueDate: parsedNewDue,
+                  newPriority: newPriority !== undefined ? newPriority : undefined,
+                  newDescription: hasNewDescription ? newDescription : undefined,
+                  newGitUrl: hasNewGitUrl ? newGitUrl : undefined,
+                });
+                step.status = 'done';
+                step.title = `已修改待办任务：「${newTitle || target.title}」`;
+                await scrollToBottom();
+
+                conversation.push({
+                  role: 'tool',
+                  tool_call_id: call.id,
+                  name: toolName,
+                  content: JSON.stringify({
+                    success: true,
+                    message: `待办任务「${target.title}」已成功更新！${newTitle ? `新标题：${newTitle}；` : ''}${hasNewDescription ? `详情：${newDescription || '已清空'}；` : ''}${hasNewGitUrl ? `代码路径：${newGitUrl || '已清除'}；` : ''}${newCategory ? `新分类：${newCategory}；` : ''}${parsedNewStart ? `新开始时间：${parsedNewStart}；` : ''}${parsedNewDue ? `新截止时间：${parsedNewDue}；` : ''}${newPriority ? `新优先级：${newPriority === 3 ? '高' : newPriority === 2 ? '中' : '低'}；` : ''}`,
+                  }),
+                });
+              }
+            }
           } else {
             step.status = 'error';
             step.title = `未找到待修改任务：「${taskTitleOrId}」`;
@@ -1571,6 +1663,7 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
       messages: conversation,
       tools: undefined,
       stream,
+      allowInsecureTls: cfg.allowInsecureTls,
       signal: ctrl.signal,
       onChunk: (chunk) => {
         tail.content += chunk;
@@ -1690,7 +1783,7 @@ const currentTypingMsg = computed(() =>
     <div class="chat-toolbar">
       <div class="toolbar-actions" style="margin-left: auto;">
         <!-- Conversation history -->
-        <div class="hist-wrap">
+        <div ref="histWrapRef" class="hist-wrap">
           <button
             class="tool-btn icon"
             :class="{ active: historyOpen }"
@@ -1772,7 +1865,7 @@ const currentTypingMsg = computed(() =>
                   </div>
                 </div>
 
-                <div class="md-content" v-html="renderMarkdown(msg.content)"></div>
+                <div class="md-content" v-html="renderMarkdown(msg.content)" @click="handleMarkdownClick"></div>
 
                 <!-- Web sources citations -->
                 <div v-if="msg.sources && msg.sources.length > 0" class="sources-wrap">
@@ -1844,7 +1937,7 @@ const currentTypingMsg = computed(() =>
           <!-- Bottom control row: model selector & web search (left) / arrow send (right) -->
           <div class="chat-controls">
             <div class="control-left-group">
-              <div class="model-select-wrap">
+              <div ref="modelWrapRef" class="model-select-wrap">
                 <button
                   type="button"
                   class="model-chip"
@@ -2064,98 +2157,6 @@ const currentTypingMsg = computed(() =>
 }
 
 
-
-/* Field stack */
-.field { display: flex; flex-direction: column; }
-.field-label {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-main);
-  margin-bottom: 6px;
-}
-.field-input {
-  width: 100%;
-  background: var(--bg-main);
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
-  padding: 9px 12px;
-  font-size: 13px;
-  color: var(--text-main);
-  outline: none;
-  transition: border-color .18s ease, box-shadow .18s ease;
-}
-.field-input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
-.field-input::placeholder { color: var(--text-muted); }
-.field-input:focus {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 16%, transparent);
-}
-.field-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  margin-top: 6px;
-  line-height: 1.5;
-}
-.field-hint:empty { display: none; }
-.field-hint.tip { color: var(--text-muted); }
-
-/* Toggle row */
-.toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.toggle-text { display: flex; flex-direction: column; gap: 3px; }
-.toggle-title { font-size: 15px; font-weight: 700; color: var(--text-main); }
-.toggle-desc { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
-.switch {
-  flex-shrink: 0;
-  width: 44px; height: 24px;
-  background: var(--border-color);
-  border: none;
-  border-radius: 13px;
-  position: relative;
-  cursor: pointer;
-  transition: background-color .2s ease;
-  padding: 0;
-}
-.switch.on { background: var(--primary-color); }
-.switch-knob {
-  position: absolute;
-  top: 3px; left: 3px;
-  width: 18px; height: 18px;
-  background: #fff;
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(0,0,0,.22);
-  transition: transform .2s ease;
-}
-.switch.on .switch-knob { transform: translateX(20px); }
-
-.btn-secondary {
-  background: var(--bg-main);
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
-  padding: 8px 18px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all .18s ease;
-}
-.btn-secondary:hover { color: var(--primary-color); border-color: var(--primary-color); }
-.btn-primary {
-  background: var(--primary-color);
-  color: #fff;
-  border: none;
-  border-radius: 9px;
-  padding: 8px 20px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity .18s ease, box-shadow .18s ease;
-}
-.btn-primary:hover { opacity: .9; box-shadow: 0 4px 12px color-mix(in srgb, var(--primary-color) 32%, transparent); }
 
 /* Scroll + messages */
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 6px 12px 4px; }

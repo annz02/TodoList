@@ -71,17 +71,3 @@ export function matchPaperTheme(color?: string): PaperTheme | null {
 export function getPaperTheme(color?: string): PaperTheme {
   return matchPaperTheme(color) ?? NOTY_PALETTE[1]; // Default Pink
 }
-
-/** Known category → its palette style; null lets callers fall back to the theme color. */
-export function getCategoryStyle(name?: string) {
-  const theme = getCategoryTheme(name);
-  if (!theme) return null;
-  return {
-    bg: theme.bg,
-    text: '#1E293B',
-    border: 'rgba(0,0,0,0.1)',
-    darkBg: theme.bg,
-    darkText: '#1E293B',
-    darkBorder: 'rgba(0,0,0,0.1)',
-  };
-}

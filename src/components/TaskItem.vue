@@ -4,10 +4,10 @@ import type { Todo } from '../types';
 import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
 import { parsePathDisplay, openInEditor, openRemoteLink, copyToClipboard } from '../utils/pathUtils';
-import { formatLocalTimeHHmm } from '../utils/date';
+import { formatLocalTimeHHmm, parseLocalDate, toLocalDateTimeInput } from '../utils/date';
 import { getCategoryTheme } from '../utils/categoryColor';
 
-const props = defineProps<{ task: Todo; isSelected?: boolean }>();
+const props = defineProps<{ task: Todo; isSelected?: boolean; now?: Date }>();
 const emit = defineEmits<{
   (e: 'toggle', task: Todo): void;
   (e: 'delete', id: string): void;
@@ -22,6 +22,7 @@ const editGitUrl = ref('');
 const editStartTime = ref('');
 const editDueDate = ref('');
 const editDescription = ref('');
+const editTimeError = ref('');
 const descriptionPreviewRef = ref<HTMLElement | null>(null);
 const descriptionOverflows = ref(false);
 const isDescriptionExpanded = ref(false);
@@ -96,15 +97,27 @@ const startEditing = () => {
   editStartTime.value = props.task.startTime || '';
   editDueDate.value = props.task.dueDate || '';
   editDescription.value = props.task.description || '';
+  editTimeError.value = '';
   isEditing.value = true;
 };
 
+watch([editStartTime, editDueDate], () => {
+  editTimeError.value = '';
+});
+
 const cancelEditing = () => {
+  editTimeError.value = '';
   isEditing.value = false;
 };
 
 const handleSaveEdit = () => {
   if (!editTitle.value.trim()) return;
+  const normStart = editStartTime.value ? toLocalDateTimeInput(editStartTime.value) : '';
+  const normDue = editDueDate.value ? toLocalDateTimeInput(editDueDate.value) : '';
+  if (normStart && normDue && normDue < normStart) {
+    editTimeError.value = '结束时间不能早于开始时间';
+    return;
+  }
   emit('update-task', {
     ...props.task,
     title: editTitle.value.trim(),
@@ -114,6 +127,7 @@ const handleSaveEdit = () => {
     startTime: editStartTime.value || undefined,
     dueDate: editDueDate.value || undefined
   });
+  editTimeError.value = '';
   isEditing.value = false;
 };
 
@@ -149,11 +163,11 @@ onUnmounted(() => {
 
 const formatDateTime = (dateStr?: string) => {
   if (!dateStr) return '';
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return dateStr;
+  const d = parseLocalDate(dateStr);
+  if (!d) return dateStr;
 
   const timeStr = formatLocalTimeHHmm(d);
-  const now = new Date();
+  const now = props.now ?? new Date();
   const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
 
   const tomorrow = new Date(now);
@@ -435,8 +449,11 @@ const displayDueDate = computed(() => {
             v-model="editDueDate" 
             placeholder="选择结束时间" 
             iconType="end" 
+            :min-value="editStartTime"
           />
         </div>
+
+        <div v-if="editTimeError" class="edit-time-error">{{ editTimeError }}</div>
       </template>
     </div>
   </div>
@@ -750,6 +767,12 @@ const displayDueDate = computed(() => {
   height: 26px;
   width: 100%;
   min-width: 0;
+}
+
+.edit-time-error {
+  color: var(--danger-color, #ef4444);
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .calendar-icon {

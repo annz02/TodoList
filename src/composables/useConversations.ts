@@ -1,12 +1,13 @@
 import { ref, computed, watch, type Ref, type ComputedRef } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import type { SearchResult } from './useWebSearch';
 
 // ---------------------------------------------------------------------------
 // Persistent multi-conversation store for the AI assistant.
 //
-// Conversations and messages are persisted to localStorage so they survive
-// closing and reopening the desktop app. Data remains local to this device
-// and is cleared if the app data is removed upon uninstallation.
+// Persisted to Rust app_local_data_dir (`conversations.json`) to avoid the
+// ~5MB WebView localStorage quota cliff. Legacy localStorage data is migrated
+// automatically on first load and cleaned up once written to disk.
 // ---------------------------------------------------------------------------
 
 export interface AgentStep {
@@ -39,6 +40,7 @@ export interface ConversationMeta {
 
 const KEY_CONVERSATIONS = 'ai_chat_conversations';
 const KEY_ACTIVE_ID = 'ai_chat_active_id';
+const MAX_CONVERSATIONS = 100;
 
 const helpText = `你好，我是 AI 助手 ✨
 
@@ -92,71 +94,119 @@ const titleOf = (msgs: LocalMsg[]): string => {
   return t ? `${t}…` : '新对话';
 };
 
-function loadStoredConversations(): { list: Conversation[]; activeId: string } | null {
+function sanitizeConversationsList(
+  parsed: unknown,
+  preferredActiveId: string,
+): { list: Conversation[]; activeId: string } | null {
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+
+  let maxConv = convSeq;
+  let maxId = idSeq;
+  const list: Conversation[] = [];
+
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || typeof (item as any).id !== 'string') continue;
+    const rawItem = item as any;
+    const m = rawItem.id.match(/^c(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!isNaN(n) && n > maxConv) maxConv = n;
+    }
+    const msgs: LocalMsg[] = Array.isArray(rawItem.messages)
+      ? rawItem.messages.filter((msg: any) => {
+          if (!msg || typeof msg !== 'object') return false;
+          if (typeof msg.id === 'number' && msg.id > maxId) maxId = msg.id;
+          return typeof msg.role === 'string' && typeof msg.content === 'string';
+        })
+      : [];
+    list.push({
+      id: rawItem.id,
+      label: typeof rawItem.label === 'string' && rawItem.label ? rawItem.label : '新对话',
+      messages: msgs,
+      updatedAt: typeof rawItem.updatedAt === 'number' ? rawItem.updatedAt : Date.now(),
+    });
+  }
+
+  if (list.length === 0) return null;
+
+  convSeq = maxConv;
+  idSeq = maxId;
+
+  const trimmedList = list.length > MAX_CONVERSATIONS ? list.slice(-MAX_CONVERSATIONS) : list;
+  const active = trimmedList.some((c) => c.id === preferredActiveId)
+    ? preferredActiveId
+    : trimmedList[trimmedList.length - 1].id;
+
+  return { list: trimmedList, activeId: active };
+}
+
+function loadLegacyLocalStorage(): { list: Conversation[]; activeId: string } | null {
   try {
     const raw = localStorage.getItem(KEY_CONVERSATIONS);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-
-    let maxConv = 0;
-    let maxId = 0;
-    const list: Conversation[] = [];
-
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
-      const m = item.id.match(/^c(\d+)$/);
-      if (m) {
-        const n = parseInt(m[1], 10);
-        if (!isNaN(n) && n > maxConv) maxConv = n;
-      }
-      const msgs: LocalMsg[] = Array.isArray(item.messages)
-        ? item.messages.filter((msg: any) => {
-            if (!msg || typeof msg !== 'object') return false;
-            if (typeof msg.id === 'number' && msg.id > maxId) maxId = msg.id;
-            return typeof msg.role === 'string' && typeof msg.content === 'string';
-          })
-        : [];
-      list.push({
-        id: item.id,
-        label: typeof item.label === 'string' && item.label ? item.label : '新对话',
-        messages: msgs,
-        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
-      });
-    }
-
-    if (list.length === 0) return null;
-
-    convSeq = maxConv;
-    idSeq = maxId;
-
     const savedActiveId = localStorage.getItem(KEY_ACTIVE_ID) || '';
-    const active = list.some((c) => c.id === savedActiveId) ? savedActiveId : list[list.length - 1].id;
-
-    return { list, activeId: active };
+    return sanitizeConversationsList(parsed, savedActiveId);
   } catch (e) {
     console.error('Failed to load stored conversations:', e);
     return null;
   }
 }
 
-const stored = loadStoredConversations();
-const conversations = ref<Conversation[]>(stored?.list ?? []);
-const activeId = ref<string>(stored?.activeId ?? '');
+function clearLegacyLocalStorage() {
+  try {
+    localStorage.removeItem(KEY_CONVERSATIONS);
+    localStorage.removeItem(KEY_ACTIVE_ID);
+  } catch {}
+}
 
+const storedLegacy = loadLegacyLocalStorage();
+const conversations = ref<Conversation[]>(storedLegacy?.list ?? []);
+const activeId = ref<string>(storedLegacy?.activeId ?? '');
+
+let useBackendStorage = true;
+let userMutatedBeforeHydrate = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function trimExcessConversations() {
+  if (conversations.value.length > MAX_CONVERSATIONS) {
+    const excess = conversations.value.length - MAX_CONVERSATIONS;
+    conversations.value.splice(0, excess);
+  }
+}
+
+function persistLocalFallback(): void {
+  try {
+    localStorage.setItem(KEY_CONVERSATIONS, JSON.stringify(conversations.value));
+    localStorage.setItem(KEY_ACTIVE_ID, activeId.value);
+  } catch (e) {
+    console.error('Failed to save conversations to localStorage:', e);
+  }
+}
 
 function flushPersist(): void {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
-  try {
-    localStorage.setItem(KEY_CONVERSATIONS, JSON.stringify(conversations.value));
-    localStorage.setItem(KEY_ACTIVE_ID, activeId.value);
-  } catch (e) {
-    console.error('Failed to save conversations:', e);
+  trimExcessConversations();
+  if (!useBackendStorage) {
+    persistLocalFallback();
+    return;
   }
+  const payload = JSON.stringify({
+    activeId: activeId.value,
+    conversations: conversations.value,
+  });
+  invoke('save_conversations', { data: payload })
+    .then(() => {
+      clearLegacyLocalStorage();
+    })
+    .catch((e) => {
+      console.warn('save_conversations failed, falling back to localStorage:', e);
+      useBackendStorage = false;
+      persistLocalFallback();
+    });
 }
 
 function persist(): void {
@@ -167,7 +217,7 @@ function persist(): void {
   }, 400);
 }
 
-function freshConversation(): void {
+function freshConversation(skipPersist = false): void {
   const id = `c${++convSeq}`;
   const conv: Conversation = {
     id,
@@ -177,18 +227,58 @@ function freshConversation(): void {
   };
   conversations.value.push(conv);
   activeId.value = id;
-  flushPersist();
+  if (!skipPersist) flushPersist();
 }
 
 if (conversations.value.length === 0) {
-  freshConversation();
+  freshConversation(true);
 }
 
-watch(conversations, () => persist(), { deep: true });
-watch(activeId, (newId) => {
+// Hydrate from Rust backend on startup (and migrate legacy localStorage if needed)
+void (async () => {
   try {
-    localStorage.setItem(KEY_ACTIVE_ID, newId);
-  } catch {}
+    const raw = await invoke<string>('load_conversations');
+    const parsed = JSON.parse(raw || '{}');
+    const backendList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.conversations)
+        ? parsed.conversations
+        : null;
+    const backendActive = typeof parsed?.activeId === 'string' ? parsed.activeId : '';
+
+    if (backendList && backendList.length > 0 && !userMutatedBeforeHydrate) {
+      const normalized = sanitizeConversationsList(backendList, backendActive);
+      if (normalized) {
+        conversations.value = normalized.list;
+        activeId.value = normalized.activeId;
+        clearLegacyLocalStorage();
+      }
+    } else if ((!backendList || backendList.length === 0) && storedLegacy) {
+      await invoke('save_conversations', {
+        data: JSON.stringify({
+          activeId: activeId.value,
+          conversations: conversations.value,
+        }),
+      });
+      clearLegacyLocalStorage();
+    }
+  } catch (e) {
+    console.warn('load_conversations unavailable, using localStorage fallback:', e);
+    useBackendStorage = false;
+  }
+})();
+
+watch(
+  conversations,
+  () => {
+    userMutatedBeforeHydrate = true;
+    persist();
+  },
+  { deep: true },
+);
+watch(activeId, () => {
+  userMutatedBeforeHydrate = true;
+  persist();
 });
 
 if (typeof window !== 'undefined') {
@@ -204,13 +294,11 @@ export interface ConversationsStore {
   conversationsMeta: ComputedRef<ConversationMeta[]>;
   activeId: Ref<string>;
   messages: ComputedRef<LocalMsg[]>;
-  currentLabel: ComputedRef<string>;
   nextMessageId: () => number;
   selectConversation: (id: string) => void;
   newConversation: () => void;
   deleteConversation: (id: string) => void;
   refreshLabelIfUntitled: () => void;
-  touchActiveConversation: () => void;
 }
 
 export function useConversations(): ConversationsStore {
@@ -224,9 +312,9 @@ export function useConversations(): ConversationsStore {
   );
 
   const messages = computed<LocalMsg[]>(() => activeConversation.value?.messages ?? []);
-  const currentLabel = computed<string>(() => activeConversation.value?.label ?? '新对话');
 
   function refreshLabelIfUntitled(): void {
+    userMutatedBeforeHydrate = true;
     const c = activeConversation.value;
     if (!c) return;
     if (c.messages.some((m) => m.role === 'user') && c.label === '新对话') {
@@ -236,26 +324,21 @@ export function useConversations(): ConversationsStore {
     flushPersist();
   }
 
-  function touchActiveConversation(): void {
-    const c = activeConversation.value;
-    if (c) {
-      c.updatedAt = Date.now();
-    }
-    persist();
-  }
-
   function selectConversation(id: string): void {
     if (!conversations.value.some((c) => c.id === id)) return;
+    userMutatedBeforeHydrate = true;
     activeId.value = id;
   }
 
   function newConversation(): void {
+    userMutatedBeforeHydrate = true;
     freshConversation();
   }
 
   function deleteConversation(id: string): void {
     const idx = conversations.value.findIndex((c) => c.id === id);
     if (idx < 0) return;
+    userMutatedBeforeHydrate = true;
     conversations.value.splice(idx, 1);
     if (conversations.value.length === 0) {
       freshConversation();
@@ -271,12 +354,10 @@ export function useConversations(): ConversationsStore {
     conversationsMeta,
     activeId,
     messages,
-    currentLabel,
     nextMessageId: () => ++idSeq,
     selectConversation,
     newConversation,
     deleteConversation,
     refreshLabelIfUntitled,
-    touchActiveConversation,
   };
 }

@@ -114,24 +114,6 @@ body {
   font-size: 1.1rem;
 }
 
-.logo-area .icon {
-  color: var(--primary-color);
-  margin-right: 8px;
-  font-size: 1.2rem;
-  display: flex;
-  align-items: center;
-}
-
-.logo-area .plus-btn {
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color 0.2s;
-}
-
-.logo-area .plus-btn:hover {
-  color: var(--primary-color);
-}
-
 .menu {
   flex: 1;
   padding: 0 1rem;
@@ -196,21 +178,6 @@ body {
 
 .menu-item.active .badge {
   background-color: color-mix(in srgb, var(--primary-color) 25%, transparent);
-}
-
-.settings {
-  padding: 1.5rem;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-weight: 500;
-  transition: color 0.2s;
-}
-
-.settings:hover {
-  color: var(--text-main);
 }
 
 /* Main Content Styles */
@@ -395,23 +362,6 @@ body {
   align-content: start;
 }
 
-.task-right .action-btn {
-  cursor: pointer;
-  color: var(--primary-color);
-  padding: 6px;
-  border-radius: 6px;
-  transition: all 0.2s;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.7;
-}
-
-.task-right .action-btn:hover {
-  opacity: 1;
-  background-color: color-mix(in srgb, var(--primary-color) 15%, transparent);
-}
-
 .no-more {
   text-align: center;
   color: var(--text-muted);
@@ -438,18 +388,6 @@ body {
   right: 0;
 }
 
-/* Add Task Input */
-.add-task-input {
-  width: 100%;
-  padding: 1rem;
-  border: 1px solid var(--primary-color);
-  border-radius: 8px;
-  margin-bottom: 1rem;
-  font-size: 1rem;
-  outline: none;
-  box-shadow: 0 0 0 3px var(--primary-light);
-}
-
 .list-enter-active,
 .list-leave-active {
   transition: all 0.4s ease;
@@ -469,13 +407,6 @@ body {
   --text-main: #f8fafc;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
-}
-
-.dark .task-item {
-  background-color: #181c24;
-}
-.dark .task-item:hover {
-  background-color: var(--primary-light);
 }
 
 .dark .sidebar,
@@ -502,14 +433,6 @@ body {
   color: var(--primary-color);
 }
 
-.dark .task-right .action-btn:hover {
-  background-color: #272d3b;
-}
-
-.dark .add-task-input {
-  background-color: #181c24;
-  color: #f8fafc;
-}
 .dark .search-box input {
   background-color: #181c24;
   color: #f8fafc;
@@ -574,76 +497,8 @@ body {
   color: var(--text-main);
 }
 
-.setting-group {
-  margin-bottom: 1.8rem;
-}
-
-.setting-group label {
-  display: block;
-  font-weight: 500;
-  margin-bottom: 0.8rem;
-  color: var(--text-secondary);
-}
-
-.theme-options {
-  display: flex;
-  gap: 1rem;
-}
-
-.theme-btn {
-  flex: 1;
-  padding: 0.8rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-main);
-  color: var(--text-main);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  transition: all 0.2s;
-  font-weight: 500;
-}
-
-.theme-btn:hover {
-  border-color: var(--text-muted);
-}
-
-.theme-btn.active {
-  border-color: var(--primary-color);
-  background: var(--primary-light);
-  color: var(--primary-color);
-}
-
-.dark .theme-btn.active {
-  background: rgba(59, 130, 246, 0.15);
-}
-
-.color-options {
-  display: flex;
-  gap: 16px;
-}
-
-.color-swatch {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  cursor: pointer;
-  border: none;
-  transition: transform 0.2s, box-shadow 0.2s;
-}
-
-.color-swatch:hover {
-  transform: scale(1.1);
-}
-
-.color-swatch.active {
-  box-shadow: 0 0 0 2px var(--bg-main), 0 0 0 4px var(--primary-color);
-}
-
 /* Global Transitions for smooth theme switching */
-body, .sidebar, .main-content, .task-item, .modal-content, input, .menu-item {
+body, .sidebar, .main-content, .modal-content, input, .menu-item {
   transition: background-color 0.3s, border-color 0.3s, color 0.3s, box-shadow 0.3s;
 }
 

@@ -5,7 +5,6 @@ defineProps<{
   completedCount: number;
   allCount: number;
   notesCount?: number;
-  calendarCount?: number;
 }>();
 
 const emit = defineEmits<{
@@ -89,7 +88,7 @@ const emit = defineEmits<{
           </svg>
           日历视图
         </div>
-        <span class="badge">{{ calendarCount ?? allCount }}</span>
+        <span class="badge">{{ allCount }}</span>
       </div>
       <div class="menu-item" :class="{active: activeCategory === 'ai-chat'}" @click="emit('update:activeCategory', 'ai-chat')">
         <div class="left">
