@@ -268,14 +268,8 @@ void (async () => {
   }
 })();
 
-watch(
-  conversations,
-  () => {
-    userMutatedBeforeHydrate = true;
-    persist();
-  },
-  { deep: true },
-);
+// Persist activeId switch cleanly; message mutations call `saveNow` / `scheduleSave`
+// explicitly instead of deep-watching all 100 conversations on every streaming token.
 watch(activeId, () => {
   userMutatedBeforeHydrate = true;
   persist();
@@ -299,6 +293,8 @@ export interface ConversationsStore {
   newConversation: () => void;
   deleteConversation: (id: string) => void;
   refreshLabelIfUntitled: () => void;
+  saveNow: () => void;
+  scheduleSave: () => void;
 }
 
 export function useConversations(): ConversationsStore {
@@ -349,6 +345,20 @@ export function useConversations(): ConversationsStore {
     flushPersist();
   }
 
+  function saveNow(): void {
+    userMutatedBeforeHydrate = true;
+    const c = activeConversation.value;
+    if (c) c.updatedAt = Date.now();
+    flushPersist();
+  }
+
+  function scheduleSave(): void {
+    userMutatedBeforeHydrate = true;
+    const c = activeConversation.value;
+    if (c) c.updatedAt = Date.now();
+    persist();
+  }
+
   return {
     conversations,
     conversationsMeta,
@@ -359,5 +369,7 @@ export function useConversations(): ConversationsStore {
     newConversation,
     deleteConversation,
     refreshLabelIfUntitled,
+    saveNow,
+    scheduleSave,
   };
 }

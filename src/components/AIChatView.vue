@@ -63,6 +63,18 @@ const input = ref('');
 const isWaiting = ref(false);
 const abortCtrl = ref<AbortController | null>(null);
 
+// Cache sanitized Markdown HTML per message so streaming updates to the active
+// tail never re-parse or re-sanitize historical bubbles.
+const markdownCache = new WeakMap<LocalMsg, { raw: string; html: string }>();
+const getRenderedMarkdown = (msg: LocalMsg): string => {
+  const raw = msg.content || '';
+  const hit = markdownCache.get(msg);
+  if (hit && hit.raw === raw) return hit.html;
+  const html = renderMarkdown(raw);
+  markdownCache.set(msg, { raw, html });
+  return html;
+};
+
 const openSourceMsgIds = ref<number[]>([]);
 const toggleSources = (msgId: number) => {
   const idx = openSourceMsgIds.value.indexOf(msgId);
@@ -346,6 +358,7 @@ async function streamInto(tail: LocalMsg, extraContext: ChatMessage[] = []): Pro
   } finally {
     abortCtrl.value = null;
     isWaiting.value = false;
+    conversations.saveNow();
   }
 }
 
@@ -369,6 +382,7 @@ const sendMessage = async (presetText?: string) => {
     await streamInto(tail);
   } else {
     tail.content = '（尚未配置 API Key，请先点击左下角 ⚙️「设置」完成模型配置后即可与我对话；通用问答需要模型支持。）';
+    conversations.saveNow();
     await scrollToBottom(true);
   }
 };
@@ -512,7 +526,7 @@ const currentTypingMsg = computed(() =>
                 </div>
               </div>
 
-              <div class="md-content" v-html="renderMarkdown(msg.content)" @click="handleMarkdownClick"></div>
+              <div class="md-content" v-html="getRenderedMarkdown(msg)" @click="handleMarkdownClick"></div>
 
               <div v-if="msg.sources && msg.sources.length > 0" class="sources-wrap">
                 <button

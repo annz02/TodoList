@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import { useTheme } from '../composables/useTheme';
 import { useUpdate } from '../composables/useUpdate';
 import { useAIConfig } from '../composables/useAIConfig';
@@ -12,7 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-const { primaryColor, themeColors, setPrimaryColor, themeMode, setThemeMode } = useTheme();
+const { primaryColor, themeColors, setPrimaryColor, themeMode, setThemeMode, initTheme } = useTheme();
 const {
   currentVersion,
   isChecking,
@@ -137,6 +138,56 @@ const handleManualCheck = async () => {
   const update = await checkUpdate(true);
   if (update) {
     showUpdateModal.value = true;
+  }
+};
+
+const backupBusy = ref(false);
+const backupMsg = ref('');
+const backupIsError = ref(false);
+
+const setBackupFeedback = (msg: string, isError = false) => {
+  backupMsg.value = msg;
+  backupIsError.value = isError;
+};
+
+const handleExportBackup = async () => {
+  if (backupBusy.value) return;
+  backupBusy.value = true;
+  backupMsg.value = '';
+  try {
+    const savedPath = await invoke<string | null>('export_backup');
+    if (savedPath) {
+      setBackupFeedback('备份已成功导出（不含 API Key）');
+    }
+  } catch (e: any) {
+    setBackupFeedback(`导出失败：${e?.message || String(e)}`, true);
+  } finally {
+    backupBusy.value = false;
+  }
+};
+
+const handleImportBackup = async () => {
+  if (backupBusy.value) return;
+  backupBusy.value = true;
+  backupMsg.value = '';
+  try {
+    const res = await invoke<{ todosCount: number; notesCount: number } | null>('import_backup');
+    if (res) {
+      await initTheme();
+      setBackupFeedback(`已恢复 ${res.todosCount} 条待办与 ${res.notesCount} 条便笺`);
+    }
+  } catch (e: any) {
+    setBackupFeedback(`导入失败：${e?.message || String(e)}`, true);
+  } finally {
+    backupBusy.value = false;
+  }
+};
+
+const handleOpenDataDir = async () => {
+  try {
+    await invoke('open_data_dir');
+  } catch (e: any) {
+    setBackupFeedback(`打开目录失败：${e?.message || String(e)}`, true);
   }
 };
 
@@ -327,6 +378,30 @@ onUnmounted(() => {
                     @click.stop="setAutoCheckUpdate(!autoCheckUpdate)"
                   >
                     <div class="toggle-knob"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 数据备份与目录管理 -->
+              <div class="setting-card">
+                <div class="setting-row data-manage-row">
+                  <div class="setting-info">
+                    <div class="info-text">
+                      <span class="card-title">数据备份与恢复</span>
+                      <span class="card-desc">导出/恢复待办、便笺与主题设置（不含 API Key）</span>
+                      <span v-if="backupMsg" class="backup-status-msg" :class="{ error: backupIsError }">{{ backupMsg }}</span>
+                    </div>
+                  </div>
+                  <div class="data-action-btns">
+                    <button type="button" class="data-btn" :disabled="backupBusy" @click.stop="handleExportBackup">
+                      导出备份
+                    </button>
+                    <button type="button" class="data-btn" :disabled="backupBusy" @click.stop="handleImportBackup">
+                      导入恢复
+                    </button>
+                    <button type="button" class="data-btn ghost" @click.stop="handleOpenDataDir" title="在文件管理器中打开本地数据目录">
+                      数据目录
+                    </button>
                   </div>
                 </div>
               </div>
@@ -834,6 +909,57 @@ onUnmounted(() => {
 
 .tab-panel {
   animation: panelFade 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.data-manage-row {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.data-action-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.data-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-main);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.data-btn:hover:not(:disabled) {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+  background: var(--primary-light);
+}
+
+.data-btn.ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.data-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.backup-status-msg {
+  font-size: 11.5px;
+  color: var(--primary-color);
+  margin-top: 2px;
+}
+
+.backup-status-msg.error {
+  color: var(--danger-color, #ef4444);
 }
 
 .general-panel,

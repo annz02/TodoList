@@ -107,6 +107,15 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run frontend unit tests
+        run: pnpm test
+
+      - name: Run frontend type-check and build
+        run: pnpm run build
+
+      - name: Run Rust backend unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build and upload with tauri-action
         uses: tauri-apps/tauri-action@v0
         env:

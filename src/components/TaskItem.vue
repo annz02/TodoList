@@ -442,17 +442,37 @@ const displayDueDate = computed(() => {
             <path d="M18 9a9 9 0 0 1-9 9"></path>
           </svg>
           <span class="time-label">代码路径</span>
-          <div class="folder-select-trigger" :class="{ 'has-value': !!editGitUrl }" @click="handleSelectFolder" :title="editGitUrl ? `代码路径: ${editGitUrl}` : '选择代码路径'">
-            <span class="folder-path" :class="{ placeholder: !editGitUrl }">
-              {{ editGitUrl ? (parsePathDisplay(editGitUrl).projectName || editGitUrl) : '选择代码路径' }}
-            </span>
-            <svg v-if="editGitUrl" class="clear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" @click.stop="editGitUrl = ''" title="清除">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-            <svg v-else class="arrow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
+          <div class="git-combo-box">
+            <input
+              type="text"
+              v-model="editGitUrl"
+              placeholder="粘贴 Git 链接或选择本地目录..."
+              class="git-url-input"
+              :title="editGitUrl || '支持粘贴 GitHub/GitLab/Gitea 链接或选择本地目录'"
+              @keyup.enter="handleSaveEdit"
+            />
+            <button
+              v-if="editGitUrl"
+              type="button"
+              class="git-combo-btn clear"
+              title="清除路径"
+              @click.stop="editGitUrl = ''"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="git-combo-btn"
+              title="选择本地目录"
+              @click.stop="handleSelectFolder"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </button>
           </div>
         </div>
 
@@ -848,6 +868,70 @@ const displayDueDate = computed(() => {
   color: var(--danger-color, #ef4444);
   font-size: 12.5px;
   line-height: 1.4;
+}
+
+.git-combo-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  flex: 1;
+  min-width: 0;
+  max-width: 240px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  background-color: var(--bg-sidebar);
+  border: 1px solid var(--border-color);
+  box-sizing: border-box;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.git-combo-box:focus-within,
+.git-combo-box:hover {
+  border-color: var(--primary-color);
+}
+
+.git-url-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.git-url-input::placeholder {
+  color: var(--text-muted);
+  font-family: inherit;
+}
+
+.git-combo-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, background-color 0.15s;
+}
+
+.git-combo-btn:hover {
+  color: var(--primary-color);
+  background: var(--primary-light);
+}
+
+.git-combo-btn.clear:hover {
+  color: var(--danger-color);
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .calendar-icon {

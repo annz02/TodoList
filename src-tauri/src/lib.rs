@@ -270,6 +270,198 @@ async fn load_conversations(app: tauri::AppHandle) -> Result<String, String> {
     run_storage_task(move || load_json_file(&path, "{}")).await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportBackupSummary {
+    todos_count: usize,
+    notes_count: usize,
+}
+
+/// Package todos, notes, and UI settings into a portable backup JSON payload.
+/// Deliberately excludes `ai_config.json` so plaintext API keys are never leaked.
+fn build_backup_payload(
+    todos_raw: &str,
+    notes_raw: &str,
+    settings_raw: &str,
+) -> Result<String, String> {
+    let todos: serde_json::Value =
+        serde_json::from_str(todos_raw).map_err(|e| format!("解析待办数据失败: {}", e))?;
+    let notes: serde_json::Value =
+        serde_json::from_str(notes_raw).map_err(|e| format!("解析便笺数据失败: {}", e))?;
+    let settings: serde_json::Value =
+        serde_json::from_str(settings_raw).map_err(|e| format!("解析设置数据失败: {}", e))?;
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let bundle = serde_json::json!({
+        "format": "todolist-backup",
+        "version": 1,
+        "exportedAtEpoch": ts,
+        "todos": todos,
+        "notes": notes,
+        "settings": settings,
+    });
+    serde_json::to_string_pretty(&bundle).map_err(|e| format!("序列化备份文件失败: {}", e))
+}
+
+fn parse_backup_payload(raw: &str) -> Result<(String, String, Option<String>, usize, usize), String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("备份文件不是有效的 JSON: {}", e))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "备份文件根节点必须是 JSON 对象".to_string())?;
+
+    let todos_val = obj
+        .get("todos")
+        .ok_or_else(|| "备份文件缺少 todos 字段".to_string())?;
+    let todos_arr = todos_val
+        .as_array()
+        .ok_or_else(|| "备份文件中的 todos 必须是数组".to_string())?;
+
+    let notes_val = obj
+        .get("notes")
+        .ok_or_else(|| "备份文件缺少 notes 字段".to_string())?;
+    let notes_arr = notes_val
+        .as_array()
+        .ok_or_else(|| "备份文件中的 notes 必须是数组".to_string())?;
+
+    let settings_str = match obj.get("settings") {
+        Some(s) if s.is_object() => Some(serde_json::to_string(s).map_err(|e| e.to_string())?),
+        Some(_) => return Err("备份文件中的 settings 必须是对象".to_string()),
+        None => None,
+    };
+
+    let todos_str = serde_json::to_string(todos_val).map_err(|e| e.to_string())?;
+    let notes_str = serde_json::to_string(notes_val).map_err(|e| e.to_string())?;
+    Ok((
+        todos_str,
+        notes_str,
+        settings_str,
+        todos_arr.len(),
+        notes_arr.len(),
+    ))
+}
+
+#[tauri::command]
+async fn export_backup(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let payload = run_storage_task(move || {
+        let todos = load_json_file(&dir.join("todos.json"), "[]")?;
+        let notes = load_json_file(&dir.join("notes.json"), "[]")?;
+        let settings = load_json_file(&dir.join("settings.json"), "{}")?;
+        build_backup_payload(&todos, &notes, &settings)
+    })
+    .await?;
+
+    let target = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Todolist 备份文件 (JSON)", &["json"])
+            .set_file_name("todolist-backup.json")
+            .save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败: {}", e))?;
+
+    let Some(dest_path) = target else {
+        return Ok(None);
+    };
+
+    let dest_display = dest_path.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || atomic_write(&dest_path, &payload))
+        .await
+        .map_err(|e| format!("写入备份文件失败: {}", e))??;
+
+    Ok(Some(dest_display))
+}
+
+#[tauri::command]
+async fn import_backup(app: tauri::AppHandle) -> Result<Option<ImportBackupSummary>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Todolist 备份文件 (JSON)", &["json"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| format!("打开文件对话框失败: {}", e))?;
+
+    let Some(src_path) = picked else {
+        return Ok(None);
+    };
+
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let summary = run_storage_task(move || {
+        let raw = std::fs::read_to_string(&src_path)
+            .map_err(|e| format!("读取备份文件失败: {}", e))?;
+        let (todos_str, notes_str, settings_opt, todos_count, notes_count) =
+            parse_backup_payload(&raw)?;
+
+        // Snapshot current local files before overwriting so recovery is always possible
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        for name in ["todos.json", "notes.json", "settings.json"] {
+            let cur = dir.join(name);
+            if cur.exists() {
+                let bak = dir.join(format!("{}.pre-import.{}.bak", name, ts));
+                let _ = std::fs::copy(&cur, &bak);
+            }
+        }
+
+        atomic_write(&dir.join("todos.json"), &todos_str)?;
+        atomic_write(&dir.join("notes.json"), &notes_str)?;
+        if let Some(settings_str) = settings_opt {
+            atomic_write(&dir.join("settings.json"), &settings_str)?;
+        }
+
+        Ok(ImportBackupSummary {
+            todos_count,
+            notes_count,
+        })
+    })
+    .await?;
+
+    // Notify both main and sticky windows to reload restored data
+    let _ = app.emit("todos-changed", serde_json::json!({ "source": "backup" }));
+    let _ = app.emit("notes-changed", serde_json::json!({ "source": "backup" }));
+    Ok(Some(summary))
+}
+
+#[tauri::command]
+fn open_data_dir(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开数据目录: {}", e))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开数据目录: {}", e))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开数据目录: {}", e))?;
+        Ok(())
+    }
+}
+
 fn should_auto_check_update(app: &tauri::AppHandle) -> bool {
     let _guard = acquire_storage_lock();
     let Ok(path) = data_file_path(app, "settings.json") else {
@@ -830,6 +1022,9 @@ pub fn run() {
             load_ai_config,
             save_conversations,
             load_conversations,
+            export_backup,
+            import_backup,
+            open_data_dir,
             get_dock_anchor,
             apply_dock_geometry,
             set_sticky_visible,
@@ -944,8 +1139,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        atomic_write, is_valid_yyyy_mm_dd, load_json_file, migrate_legacy_sticky_todos,
-        resolve_git_date_bounds, validate_external_http_url,
+        atomic_write, build_backup_payload, is_valid_yyyy_mm_dd, load_json_file,
+        migrate_legacy_sticky_todos, parse_backup_payload, resolve_git_date_bounds,
+        validate_external_http_url,
     };
     use serde_json::json;
 
@@ -1047,5 +1243,26 @@ mod tests {
         assert!(err.contains("已自动备份"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_roundtrip_and_validation() {
+        let payload = build_backup_payload(
+            "[{\"id\":\"t1\",\"title\":\"Task 1\"}]",
+            "[{\"id\":\"n1\",\"title\":\"Note 1\"}]",
+            "{\"themeMode\":\"dark\"}",
+        )
+        .unwrap();
+        assert!(!payload.contains("apiKey"));
+
+        let (todos, notes, settings, tc, nc) = parse_backup_payload(&payload).unwrap();
+        assert_eq!(tc, 1);
+        assert_eq!(nc, 1);
+        assert!(todos.contains("Task 1"));
+        assert!(notes.contains("Note 1"));
+        assert!(settings.unwrap().contains("dark"));
+
+        assert!(parse_backup_payload("{\"todos\":\"not-array\",\"notes\":[]}").is_err());
+        assert!(parse_backup_payload("{\"todos\":[]}").is_err());
     }
 }

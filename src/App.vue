@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch, nextTick, defineAsyncComponent } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -9,15 +9,17 @@ import { getCurrentNowISO, getOverdueDays, isTodayTask, parseLocalDate } from '.
 import { EVENTS, type JumpToTaskPayload, type JumpToNotePayload, type TodosChangedPayload, type NotesChangedPayload } from './events';
 import TitleBar from './components/TitleBar.vue';
 import Sidebar from './components/Sidebar.vue';
-import SettingsModal from './components/SettingsModal.vue';
 import TaskItem from './components/TaskItem.vue';
 import InlineTaskCard from './components/InlineTaskCard.vue';
-import CalendarView from './components/CalendarView.vue';
-import AIChatView from './components/AIChatView.vue';
-import NotesView from './components/NotesView.vue';
-import UpdateModal from './components/UpdateModal.vue';
-import ChangelogModal from './components/ChangelogModal.vue';
 import { useUpdate } from './composables/useUpdate';
+
+// Lazy-load non-initial views and modals to shrink the startup JS bundle
+const CalendarView = defineAsyncComponent(() => import('./components/CalendarView.vue'));
+const AIChatView = defineAsyncComponent(() => import('./components/AIChatView.vue'));
+const NotesView = defineAsyncComponent(() => import('./components/NotesView.vue'));
+const SettingsModal = defineAsyncComponent(() => import('./components/SettingsModal.vue'));
+const UpdateModal = defineAsyncComponent(() => import('./components/UpdateModal.vue'));
+const ChangelogModal = defineAsyncComponent(() => import('./components/ChangelogModal.vue'));
 
 const { initTheme } = useTheme();
 const { currentVersion, autoCheckUpdate, pendingUpdate, updateError, installUpdate, applyUpdateState, refreshUpdateState, updateBusy, progressPercent } = useUpdate();
@@ -27,13 +29,18 @@ const hasPromptedStartupUpdate = ref(false);
 const showChangelogModal = ref(false);
 const storageError = ref<string | null>(null);
 const todosLoadBlocked = ref(false);
-const undoToast = ref<{ message: string; visible: boolean }>({ message: '', visible: false });
+const undoToast = ref<{ message: string; visible: boolean; kind: 'task' | 'note' }>({
+  message: '',
+  visible: false,
+  kind: 'task',
+});
+const recentlyDeletedNotesStack = ref<Note[]>([]);
 let undoToastTimer: ReturnType<typeof setTimeout> | null = null;
 
 const isTauriRuntime = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-const showUndoToast = (message: string) => {
-  undoToast.value = { message, visible: true };
+const showUndoToast = (message: string, kind: 'task' | 'note' = 'task') => {
+  undoToast.value = { message, visible: true, kind };
   if (undoToastTimer) clearTimeout(undoToastTimer);
   undoToastTimer = setTimeout(() => {
     undoToast.value.visible = false;
@@ -46,8 +53,17 @@ const handleUndoDeleteToast = () => {
     clearTimeout(undoToastTimer);
     undoToastTimer = null;
   }
+  const kind = undoToast.value.kind;
   undoToast.value.visible = false;
-  handleRestoreLastDeletedFromAI();
+  if (kind === 'note') {
+    const lastNote = recentlyDeletedNotesStack.value.pop();
+    if (lastNote && !notes.value.some((n) => n.id === lastNote.id)) {
+      notes.value.unshift(lastNote);
+      saveNotes();
+    }
+  } else {
+    handleRestoreLastDeletedFromAI();
+  }
 };
 let unlistenUpdate: (() => void) | null = null;
 let unlistenTodos: (() => void) | null = null;
@@ -69,9 +85,16 @@ const handleOpenSettings = (tab: 'general' | 'ai' | 'shortcuts' = 'general') => 
   showSettingsModal.value = true;
 };
 let checkInterval: number;
+let lastMinuteKey = getCurrentNowISO(nowRef.value);
 
-const syncCurrentTime = () => {
-  nowRef.value = new Date();
+// Only trigger reactive clock updates when the local minute/day actually changes
+// (or when explicitly forced on focus/visibilitychange) to reduce idle tray wakeups.
+const syncCurrentTime = (force = false) => {
+  const now = new Date();
+  const minuteKey = getCurrentNowISO(now);
+  if (!force && minuteKey === lastMinuteKey) return;
+  lastMinuteKey = minuteKey;
+  nowRef.value = now;
   updateTimeTexts();
 };
 
@@ -179,9 +202,16 @@ const handleSaveNote = (note: Note) => {
 };
 
 const handleDeleteNote = (id: string) => {
+  const target = notes.value.find((n) => n.id === id);
+  if (!target) return;
+  recentlyDeletedNotesStack.value.push({ ...target });
+  if (recentlyDeletedNotesStack.value.length > 20) {
+    recentlyDeletedNotesStack.value.shift();
+  }
   notes.value = notes.value.filter((n) => n.id !== id);
   if (highlightNoteId.value === id) highlightNoteId.value = null;
   saveNotes();
+  showUndoToast(`已删除便笺「${target.title || '无标题便笺'}」`, 'note');
 };
 
 const handleCreateNoteFromAI = (data: {
@@ -428,15 +458,21 @@ onMounted(async () => {
     console.warn('Failed to listen jump-to-note:', e);
   }
 
-  window.addEventListener('focus', syncCurrentTime);
-  document.addEventListener('visibilitychange', syncCurrentTime);
+  const onFocusOrVisible = () => syncCurrentTime(true);
+  window.addEventListener('focus', onFocusOrVisible);
+  document.addEventListener('visibilitychange', onFocusOrVisible);
+  cleanupFocusSync = () => {
+    window.removeEventListener('focus', onFocusOrVisible);
+    document.removeEventListener('visibilitychange', onFocusOrVisible);
+  };
 
-  // Time syncer
+  // Minute-aware clock syncer
   checkInterval = window.setInterval(() => {
-    syncCurrentTime();
-  }, 10000);
+    syncCurrentTime(false);
+  }, 15000);
 });
 
+let cleanupFocusSync: (() => void) | null = null;
 const selectedTaskId = ref<string | null>(null);
 
 const handleGlobalKeydown = (e: KeyboardEvent) => {
@@ -495,8 +531,7 @@ onUnmounted(() => {
   if (unlistenJump) unlistenJump();
   if (unlistenNotes) unlistenNotes();
   if (unlistenJumpNote) unlistenJumpNote();
-  window.removeEventListener('focus', syncCurrentTime);
-  document.removeEventListener('visibilitychange', syncCurrentTime);
+  if (cleanupFocusSync) cleanupFocusSync();
   window.removeEventListener('keydown', handleGlobalKeydown);
 });
 

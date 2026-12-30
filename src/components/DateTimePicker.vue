@@ -17,6 +17,33 @@ const emit = defineEmits<{
 const isOpen = ref(false);
 const showTimePickerWheel = ref(false);
 const pickerRef = ref<HTMLElement | null>(null);
+const popoverRef = ref<HTMLElement | null>(null);
+const popoverStyle = ref<Record<string, string>>({});
+
+const updatePopoverPosition = () => {
+  const trigger = pickerRef.value;
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const popW = 280;
+  const estH = showTimePickerWheel.value ? 470 : 355;
+  const margin = 8;
+
+  const spaceBelow = window.innerHeight - rect.bottom - margin;
+  const spaceAbove = rect.top - margin;
+  const openUp = spaceBelow < estH && spaceAbove > spaceBelow;
+
+  const top = openUp
+    ? Math.max(margin, rect.top - estH - 6)
+    : Math.min(window.innerHeight - estH - margin, rect.bottom + 6);
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - popW - margin));
+
+  popoverStyle.value = {
+    position: 'fixed',
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    zIndex: '11000',
+  };
+};
 
 const hourListRef = ref<HTMLElement | null>(null);
 const minuteListRef = ref<HTMLElement | null>(null);
@@ -375,15 +402,19 @@ const toggleOpen = () => {
     showTimePickerWheel.value = false;
   }
   isOpen.value = !isOpen.value;
+  if (isOpen.value) {
+    nextTick(updatePopoverPosition);
+  }
 };
 
 const toggleTimeWheel = () => {
   showTimePickerWheel.value = !showTimePickerWheel.value;
-  if (showTimePickerWheel.value) {
-    nextTick(() => {
+  nextTick(() => {
+    updatePopoverPosition();
+    if (showTimePickerWheel.value) {
       scrollToActiveItems();
-    });
-  }
+    }
+  });
 };
 
 const scrollToActiveItems = () => {
@@ -422,19 +453,42 @@ const clearValue = (e: Event) => {
   isOpen.value = false;
 };
 
-// 点击外部关闭
+// 点击外部或按 Esc 关闭
 const handleClickOutside = (e: MouseEvent) => {
-  if (pickerRef.value && !pickerRef.value.contains(e.target as Node)) {
+  if (!isOpen.value) return;
+  const target = e.target as Node;
+  if (
+    pickerRef.value &&
+    !pickerRef.value.contains(target) &&
+    (!popoverRef.value || !popoverRef.value.contains(target))
+  ) {
     isOpen.value = false;
   }
 };
 
+const handleKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && isOpen.value) {
+    e.stopPropagation();
+    isOpen.value = false;
+  }
+};
+
+const handleViewportChange = () => {
+  if (isOpen.value) updatePopoverPosition();
+};
+
 onMounted(() => {
   document.addEventListener('click', handleClickOutside);
+  window.addEventListener('keydown', handleKeydown);
+  window.addEventListener('resize', handleViewportChange);
+  window.addEventListener('scroll', handleViewportChange, true);
 });
 
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside);
+  window.removeEventListener('keydown', handleKeydown);
+  window.removeEventListener('resize', handleViewportChange);
+  window.removeEventListener('scroll', handleViewportChange, true);
 });
 </script>
 
@@ -455,9 +509,10 @@ onUnmounted(() => {
       </svg>
     </div>
 
-    <!-- Modern Dropdown Popover -->
-    <Transition name="popover-zoom">
-      <div v-if="isOpen" class="picker-popover">
+    <!-- Modern Dropdown Popover (teleported to body to prevent scroll-container clipping) -->
+    <Teleport to="body">
+      <Transition name="popover-zoom">
+        <div v-if="isOpen" ref="popoverRef" class="picker-popover" :style="popoverStyle" @click.stop>
         <!-- 顶部快捷 Quick Picks -->
         <div class="quick-header">
           <button class="quick-chip" @click="setQuickOption('today')">
@@ -592,7 +647,8 @@ onUnmounted(() => {
           </Transition>
         </div>
       </div>
-    </Transition>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -666,12 +722,10 @@ onUnmounted(() => {
   color: var(--danger-color);
 }
 
-/* Popover Card */
+/* Popover Card (position set dynamically via fixed viewport clamping) */
 .picker-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 1000;
+  position: fixed;
+  z-index: 11000;
   width: 280px;
   background: var(--bg-main);
   border: 1px solid var(--border-color);
@@ -679,6 +733,7 @@ onUnmounted(() => {
   padding: 12px;
   box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.16), 0 4px 12px rgba(0, 0, 0, 0.06);
   backdrop-filter: blur(16px);
+  box-sizing: border-box;
 }
 
 .divider {
