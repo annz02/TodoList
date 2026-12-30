@@ -11,6 +11,7 @@ const props = defineProps<{
   todos: Todo[];
   now?: Date;
   searchQuery?: string;
+  existingCategories?: string[];
   selectedTaskId: string | null;
   showInlineCreate?: boolean;
   initialStartTime?: string;
@@ -450,6 +451,7 @@ const weekdaysHeader = [
         <div class="direct-card-container" @click.stop>
           <InlineTaskCard 
             :initialStartTime="initialStartTime"
+            :existingCategories="existingCategories"
             @save="emit('save-inline', $event)"
             @cancel="emit('cancel-inline')"
           />
@@ -464,6 +466,7 @@ const weekdaysHeader = [
           <TaskItem 
             :task="activeTaskDetail"
             :now="now"
+            :existingCategories="existingCategories"
             :isSelected="true"
             @toggle="handleToggleDetail"
             @delete="handleDeleteDetail"
@@ -493,6 +496,7 @@ const weekdaysHeader = [
               :key="task.id" 
               :task="task" 
               :now="now"
+              :existingCategories="existingCategories"
               :isSelected="task.id === selectedTaskId"
               @select="openTaskCard(null, task)"
               @toggle="emit('toggle', $event)"

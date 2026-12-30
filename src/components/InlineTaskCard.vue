@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
 import { parsePathDisplay } from '../utils/pathUtils';
 
 const props = defineProps<{
   initialStartTime?: string;
+  existingCategories?: string[];
 }>();
+
+const categorySuggestions = computed(() =>
+  props.existingCategories && props.existingCategories.length > 0
+    ? props.existingCategories
+    : ['工作', '开发', '学习', '生活'],
+);
 
 const emit = defineEmits<{
   (e: 'save', data: { title: string; description?: string; category?: string; startTime: string; dueDate: string; gitUrl?: string }): void;
@@ -170,6 +177,19 @@ onUnmounted(() => {
           class="category-input"
           @keyup.enter="handleSave"
         />
+      </div>
+
+      <div v-if="categorySuggestions.length > 0" class="category-chips-row">
+        <button
+          v-for="cat in categorySuggestions"
+          :key="cat"
+          type="button"
+          class="category-suggest-chip"
+          :class="{ active: category.trim() === cat }"
+          @click.stop="category = category.trim() === cat ? '' : cat"
+        >
+          {{ cat }}
+        </button>
       </div>
 
       <div class="time-row">
@@ -464,6 +484,38 @@ onUnmounted(() => {
   color: var(--text-muted);
   font-weight: 400;
   font-size: 13.5px;
+}
+
+.category-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 26px;
+  margin-top: -2px;
+}
+
+.category-suggest-chip {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.category-suggest-chip:hover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}
+
+.category-suggest-chip.active {
+  background: var(--primary-light);
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+  font-weight: 600;
 }
 
 .folder-select-trigger,

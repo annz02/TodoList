@@ -101,15 +101,14 @@ function parseWebGitUrl(url: string): GenericGitUrlInfo | null {
   return null;
 }
 
-function getLocalDayBoundsISO(dateStr: string): { since: string; until: string } {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!m) {
-    return { since: `${dateStr}T00:00:00Z`, until: `${dateStr}T23:59:59Z` };
+function getLocalRangeBoundsISO(startDateStr: string, endDateStr: string): { since: string; until: string } {
+  const ms = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDateStr);
+  const me = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endDateStr);
+  if (!ms || !me) {
+    return { since: `${startDateStr}T00:00:00Z`, until: `${endDateStr}T23:59:59Z` };
   }
-  const start = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
-  end.setMilliseconds(-1);
+  const start = new Date(Number(ms[1]), Number(ms[2]) - 1, Number(ms[3]), 0, 0, 0, 0);
+  const end = new Date(Number(me[1]), Number(me[2]) - 1, Number(me[3]), 23, 59, 59, 999);
   return { since: start.toISOString(), until: end.toISOString() };
 }
 
@@ -123,13 +122,19 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8000
   }
 }
 
-async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): Promise<GitFetchResult> {
-  const { since: sinceISO, until: untilISO } = getLocalDayBoundsISO(dateStr);
+async function fetchWebGitCommits(
+  webInfo: GenericGitUrlInfo,
+  startDateStr: string,
+  endDateStr: string,
+): Promise<GitFetchResult> {
+  const { since: sinceISO, until: untilISO } = getLocalRangeBoundsISO(startDateStr, endDateStr);
+  const isRange = startDateStr !== endDateStr;
+  const periodWord = isRange ? '该时间段' : '该日';
 
-  // 1. GitHub public API (do not cascade to Gitea/GitLab endpoints when host is github.com)
+  // 1. GitHub public API
   if (webInfo.hostname === 'github.com' || webInfo.hostname.endsWith('.github.com')) {
     try {
-      const apiUrl = `https://api.github.com/repos/${webInfo.owner}/${webInfo.repo}/commits?since=${sinceISO}&until=${untilISO}`;
+      const apiUrl = `https://api.github.com/repos/${webInfo.owner}/${webInfo.repo}/commits?since=${sinceISO}&until=${untilISO}&per_page=100`;
       const res = await fetchWithTimeout(apiUrl, { headers: { Accept: 'application/vnd.github.v3+json' } });
       if (res.ok) {
         const data = await res.json();
@@ -139,12 +144,13 @@ async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): 
               const msg = item.commit?.message?.split('\n')[0] || '';
               const sha = item.sha?.substring(0, 7) || '';
               const author = item.commit?.author?.name || '';
-              return `- ${msg} (${sha})${author ? ` [${author}]` : ''}`;
+              const dateTag = isRange && item.commit?.author?.date ? `[${toYYYYMMDD(item.commit.author.date)}] ` : '';
+              return `- ${dateTag}${msg} (${sha})${author ? ` [${author}]` : ''}`;
             })
             .join('\n');
           return { status: 'found', commits: lines };
         }
-        return { status: 'empty', msg: '已成功连接 GitHub 仓库，但该日无 Commit 代码提交' };
+        return { status: 'empty', msg: `已成功连接 GitHub 仓库，但${periodWord}无 Commit 代码提交` };
       }
       return {
         status: 'error',
@@ -175,7 +181,7 @@ async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): 
           .join('\n');
         return { status: 'found', commits: lines };
       }
-      return { status: 'empty', msg: '已成功连接私有 Gitea/Gogs 仓库，但该日无 Commit 提交' };
+      return { status: 'empty', msg: `已成功连接私有 Gitea/Gogs 仓库，但${periodWord}无 Commit 提交` };
     }
   } catch {
     /* ignore */
@@ -199,7 +205,7 @@ async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): 
           .join('\n');
         return { status: 'found', commits: lines };
       }
-      return { status: 'empty', msg: '已成功连接私有 GitLab 仓库，但该日无 Commit 提交' };
+      return { status: 'empty', msg: `已成功连接私有 GitLab 仓库，但${periodWord}无 Commit 提交` };
     }
   } catch {
     /* ignore */
@@ -214,13 +220,19 @@ async function fetchWebGitCommits(webInfo: GenericGitUrlInfo, dateStr: string): 
 export function cleanCommitSubject(commitLine: string): string {
   if (!commitLine) return '';
   let text = commitLine.replace(/^[-*\d.\s]+/, '').trim();
+  // Preserve leading [YYYY-MM-DD] date tag for multi-day reports
+  const datePrefixMatch = /^(\[\d{4}-\d{2}-\d{2}\])\s*/.exec(text);
+  const datePrefix = datePrefixMatch ? `${datePrefixMatch[1]} ` : '';
+  if (datePrefixMatch) {
+    text = text.slice(datePrefixMatch[0].length);
+  }
   text = text.replace(/\s*[\(\[][a-f0-9]{7,40}[\)\]]\s*$/i, '').trim();
   text = text.replace(/^\[[^\]]+\]\s*/, '').replace(/^\([^)]+\)\s*/, '');
   if (text.includes(':') || text.includes('：')) {
     text = text.replace(/^[^:：]+[:：]\s*/, '');
   }
   text = text.replace(/^\[[^\]]+\]\s*/, '').replace(/^\([^)]+\)\s*/, '').trim();
-  return text;
+  return `${datePrefix}${text}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -228,8 +240,7 @@ export function cleanCommitSubject(commitLine: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Provides "today task daily report" data gathering. Uses the same `isTodayTask`
- * predicate as the main "Today" view and recalculates dynamically across midnight.
+ * Provides today's task stats and single-day / date-range Git commit gathering.
  */
 export function useAIAssistant(todos: Ref<Todo[]>, nowRef?: Ref<Date>) {
   const gitCommitsMap = ref<Map<string, GitFetchResult>>(new Map());
@@ -249,39 +260,61 @@ export function useAIAssistant(todos: Ref<Todo[]>, nowRef?: Ref<Date>) {
     return { todayTasks, completedToday, pendingToday, completionRate };
   });
 
-  async function fetchTaskCommits(task: Todo, dateStr: string): Promise<GitFetchResult> {
+  async function fetchTaskCommits(
+    task: Todo,
+    startDate: string,
+    endDate: string = startDate,
+  ): Promise<GitFetchResult> {
     const target = (task.gitUrl || '').trim();
     if (!target) {
       return { status: 'empty', msg: '该任务未配置代码路径' };
     }
     const webInfo = parseWebGitUrl(target);
     if (webInfo) {
-      return fetchWebGitCommits(webInfo, dateStr);
+      return fetchWebGitCommits(webInfo, startDate, endDate);
     }
+    const isRange = startDate !== endDate;
     try {
-      const res: any = await invoke('get_git_commits', { repoPath: target, dateStr });
+      const res: any = await invoke('get_git_commits', {
+        repoPath: target,
+        dateStr: isRange ? null : startDate,
+        startDate,
+        endDate,
+      });
       const commits: string = typeof res === 'string' ? res : res?.commits || '';
-      const authorFiltered: boolean | undefined = typeof res === 'string' ? undefined : Boolean(res?.authorFiltered);
+      const authorFiltered: boolean | undefined =
+        typeof res === 'string' ? undefined : Boolean(res?.authorFiltered);
       if (commits && commits.trim()) {
         return { status: 'found', commits: commits.trim(), authorFiltered };
       }
-      return { status: 'empty', msg: '已成功连接本地代码路径，但该日无 Commit 代码提交', authorFiltered };
+      return {
+        status: 'empty',
+        msg: `已成功连接本地代码路径，但${isRange ? '该时间段' : '该日'}无 Commit 代码提交`,
+        authorFiltered,
+      };
     } catch (err: any) {
-      return { status: 'error', msg: err?.message || String(err) || '路径不存在或不是本地有效的 Git 目录' };
+      return {
+        status: 'error',
+        msg: err?.message || String(err) || '路径不存在或不是本地有效的 Git 目录',
+      };
     }
   }
 
-  async function fetchGitCommits(dateStr: string = getTodayDateStr(currentNow())): Promise<Map<string, GitFetchResult>> {
+  async function fetchGitCommits(
+    startDate: string = getTodayDateStr(currentNow()),
+    endDate: string = startDate,
+  ): Promise<Map<string, GitFetchResult>> {
     const map = new Map<string, GitFetchResult>();
-    const isToday = dateStr === getTodayDateStr(currentNow());
-    const tasks = isToday ? todayComputed.value : todos.value;
+    const today = getTodayDateStr(currentNow());
+    const isTodayOnly = startDate === today && endDate === today;
+    const tasks = isTodayOnly ? todayComputed.value : todos.value;
     await Promise.all(
       tasks.map(async (task) => {
         if (!task.gitUrl || !task.gitUrl.trim()) return;
-        map.set(task.id, await fetchTaskCommits(task, dateStr));
+        map.set(task.id, await fetchTaskCommits(task, startDate, endDate));
       }),
     );
-    if (isToday) gitCommitsMap.value = map;
+    if (isTodayOnly) gitCommitsMap.value = map;
     return map;
   }
 

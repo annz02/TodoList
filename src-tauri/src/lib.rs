@@ -106,30 +106,44 @@ fn data_file_path(app: &tauri::AppHandle, filename: &str) -> Result<PathBuf, Str
         .join(filename))
 }
 
+async fn run_storage_task<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = acquire_storage_lock();
+        f()
+    })
+    .await
+    .map_err(|e| format!("后台存储任务执行失败: {}", e))?
+}
+
 #[tauri::command]
-fn save_todos(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
+async fn save_todos(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = data_file_path(&app, "todos.json")?;
-    save_json_file(&path, &data)
+    run_storage_task(move || save_json_file(&path, &data)).await
 }
 
 /// Atomically append a single Todo JSON object to todos.json under the storage lock.
 /// Prevents lost-update races when the sticky window converts a note into a todo.
 #[tauri::command]
-fn append_todo(app: tauri::AppHandle, todo_json: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
+async fn append_todo(app: tauri::AppHandle, todo_json: String) -> Result<(), String> {
     let path = data_file_path(&app, "todos.json")?;
-    let new_todo: serde_json::Value = serde_json::from_str(&todo_json)
-        .map_err(|e| format!("待办 JSON 格式无效: {}", e))?;
-    let raw = load_json_file(&path, "[]")?;
-    let mut todos: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("解析已有待办列表失败: {}", e))?;
-    let arr = todos
-        .as_array_mut()
-        .ok_or_else(|| "todos.json 根节点不是数组".to_string())?;
-    arr.push(new_todo);
-    let serialized = serde_json::to_string(&todos).map_err(|e| e.to_string())?;
-    atomic_write(&path, &serialized)
+    run_storage_task(move || {
+        let new_todo: serde_json::Value = serde_json::from_str(&todo_json)
+            .map_err(|e| format!("待办 JSON 格式无效: {}", e))?;
+        let raw = load_json_file(&path, "[]")?;
+        let mut todos: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("解析已有待办列表失败: {}", e))?;
+        let arr = todos
+            .as_array_mut()
+            .ok_or_else(|| "todos.json 根节点不是数组".to_string())?;
+        arr.push(new_todo);
+        let serialized = serde_json::to_string(&todos).map_err(|e| e.to_string())?;
+        atomic_write(&path, &serialized)
+    })
+    .await
 }
 
 const LEGACY_STICKY_NOTE_COLORS: [&str; 5] = ["green", "pink", "sand", "blue", "amber"];
@@ -175,88 +189,85 @@ fn migrate_legacy_sticky_todos(data: &str) -> String {
 }
 
 #[tauri::command]
-fn load_todos(app: tauri::AppHandle) -> Result<String, String> {
-    let _guard = acquire_storage_lock();
+async fn load_todos(app: tauri::AppHandle) -> Result<String, String> {
     let path = data_file_path(&app, "todos.json")?;
-    let data = load_json_file(&path, "[]")?;
-    let migrated = migrate_legacy_sticky_todos(&data);
-    if migrated != data {
-        let _ = atomic_write(&path, &migrated);
-    }
-    Ok(migrated)
-}
-
-#[tauri::command]
-fn save_notes(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
-    let path = data_file_path(&app, "notes.json")?;
-    save_json_file(&path, &data)
-}
-
-#[tauri::command]
-fn load_notes(app: tauri::AppHandle) -> Result<String, String> {
-    let _guard = acquire_storage_lock();
-    let path = data_file_path(&app, "notes.json")?;
-    load_json_file(&path, "[]")
-}
-
-#[tauri::command]
-fn save_settings(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
-    let path = data_file_path(&app, "settings.json")?;
-    // Merge into existing settings object so independent callers (theme vs update toggle)
-    // do not clobber each other's keys.
-    let incoming: serde_json::Value = serde_json::from_str(&data)
-        .map_err(|e| format!("设置 JSON 格式无效: {}", e))?;
-    let mut base = match load_json_file(&path, "{}") {
-        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
-            .unwrap_or_else(|_| serde_json::json!({})),
-        Err(_) => serde_json::json!({}),
-    };
-    if let (Some(base_obj), Some(inc_obj)) = (base.as_object_mut(), incoming.as_object()) {
-        for (k, v) in inc_obj {
-            base_obj.insert(k.clone(), v.clone());
+    run_storage_task(move || {
+        let data = load_json_file(&path, "[]")?;
+        let migrated = migrate_legacy_sticky_todos(&data);
+        if migrated != data {
+            let _ = atomic_write(&path, &migrated);
         }
-        let merged = serde_json::to_string(&base).map_err(|e| e.to_string())?;
-        atomic_write(&path, &merged)
-    } else {
-        save_json_file(&path, &data)
-    }
+        Ok(migrated)
+    })
+    .await
 }
 
 #[tauri::command]
-fn load_settings(app: tauri::AppHandle) -> Result<String, String> {
-    let _guard = acquire_storage_lock();
+async fn save_notes(app: tauri::AppHandle, data: String) -> Result<(), String> {
+    let path = data_file_path(&app, "notes.json")?;
+    run_storage_task(move || save_json_file(&path, &data)).await
+}
+
+#[tauri::command]
+async fn load_notes(app: tauri::AppHandle) -> Result<String, String> {
+    let path = data_file_path(&app, "notes.json")?;
+    run_storage_task(move || load_json_file(&path, "[]")).await
+}
+
+#[tauri::command]
+async fn save_settings(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = data_file_path(&app, "settings.json")?;
-    load_json_file(&path, "{}")
+    run_storage_task(move || {
+        // Merge into existing settings object so independent callers (theme vs update toggle)
+        // do not clobber each other's keys.
+        let incoming: serde_json::Value = serde_json::from_str(&data)
+            .map_err(|e| format!("设置 JSON 格式无效: {}", e))?;
+        let mut base = match load_json_file(&path, "{}") {
+            Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+                .unwrap_or_else(|_| serde_json::json!({})),
+            Err(_) => serde_json::json!({}),
+        };
+        if let (Some(base_obj), Some(inc_obj)) = (base.as_object_mut(), incoming.as_object()) {
+            for (k, v) in inc_obj {
+                base_obj.insert(k.clone(), v.clone());
+            }
+            let merged = serde_json::to_string(&base).map_err(|e| e.to_string())?;
+            atomic_write(&path, &merged)
+        } else {
+            save_json_file(&path, &data)
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_ai_config(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
+async fn load_settings(app: tauri::AppHandle) -> Result<String, String> {
+    let path = data_file_path(&app, "settings.json")?;
+    run_storage_task(move || load_json_file(&path, "{}")).await
+}
+
+#[tauri::command]
+async fn save_ai_config(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = data_file_path(&app, "ai_config.json")?;
-    save_json_file(&path, &data)
+    run_storage_task(move || save_json_file(&path, &data)).await
 }
 
 #[tauri::command]
-fn load_ai_config(app: tauri::AppHandle) -> Result<String, String> {
-    let _guard = acquire_storage_lock();
+async fn load_ai_config(app: tauri::AppHandle) -> Result<String, String> {
     let path = data_file_path(&app, "ai_config.json")?;
-    load_json_file(&path, "{}")
+    run_storage_task(move || load_json_file(&path, "{}")).await
 }
 
 #[tauri::command]
-fn save_conversations(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let _guard = acquire_storage_lock();
+async fn save_conversations(app: tauri::AppHandle, data: String) -> Result<(), String> {
     let path = data_file_path(&app, "conversations.json")?;
-    save_json_file(&path, &data)
+    run_storage_task(move || save_json_file(&path, &data)).await
 }
 
 #[tauri::command]
-fn load_conversations(app: tauri::AppHandle) -> Result<String, String> {
-    let _guard = acquire_storage_lock();
+async fn load_conversations(app: tauri::AppHandle) -> Result<String, String> {
     let path = data_file_path(&app, "conversations.json")?;
-    load_json_file(&path, "{}")
+    run_storage_task(move || load_json_file(&path, "{}")).await
 }
 
 fn should_auto_check_update(app: &tauri::AppHandle) -> bool {
@@ -350,7 +361,6 @@ fn rest_dock_geometry(anchor: &DockAnchor, rest_w_px: u32) -> (i32, i32, u32, u3
     const EDGE_GAP_PX: i32 = 0;
     let right_phys = anchor.x + anchor.width as i32 - EDGE_GAP_PX;
     let x = right_phys - rest_w_px as i32;
-    // Centered vertically with a small top/bottom breathing gap.
     let gap = 4_i32;
     let y = anchor.y + gap;
     let h = (anchor.height as i64 - 2 * gap as i64).max(0) as u32;
@@ -417,6 +427,24 @@ fn get_sticky_visible(app: tauri::AppHandle) -> Result<bool, String> {
     }
 }
 
+#[tauri::command]
+fn update_tray_tooltip(app: tauri::AppHandle, tooltip: String) -> Result<(), String> {
+    let sanitized: String = tooltip
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let text = if sanitized.trim().is_empty() {
+        "Todolist".to_string()
+    } else {
+        sanitized.trim().to_string()
+    };
+    if let Some(tray) = app.tray_by_id("sticky-tray") {
+        tray.set_tooltip(Some(text)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GitCommitResult {
@@ -441,6 +469,37 @@ fn is_valid_yyyy_mm_dd(s: &str) -> bool {
     (1970..=2100).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
+fn resolve_git_date_bounds(
+    date_str: Option<&str>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Result<(String, String, bool), String> {
+    let s_opt = start_date.map(str::trim).filter(|s| !s.is_empty());
+    let e_opt = end_date.map(str::trim).filter(|s| !s.is_empty());
+    let d_opt = date_str.map(str::trim).filter(|s| !s.is_empty());
+
+    let (start, end) = match (s_opt, e_opt, d_opt) {
+        (Some(s), Some(e), _) => (s.to_string(), e.to_string()),
+        (Some(s), None, _) => (s.to_string(), s.to_string()),
+        (None, Some(e), _) => (e.to_string(), e.to_string()),
+        (None, None, Some(d)) => (d.to_string(), d.to_string()),
+        (None, None, None) => return Err("缺少查询日期参数（需提供 dateStr 或 startDate/endDate）".into()),
+    };
+
+    if !is_valid_yyyy_mm_dd(&start) {
+        return Err(format!("开始日期格式无效（应为 YYYY-MM-DD）: {}", start));
+    }
+    if !is_valid_yyyy_mm_dd(&end) {
+        return Err(format!("结束日期格式无效（应为 YYYY-MM-DD）: {}", end));
+    }
+    if start > end {
+        return Err(format!("开始日期 ({}) 不能晚于结束日期 ({})", start, end));
+    }
+
+    let is_range = start != end;
+    Ok((start, end, is_range))
+}
+
 fn new_git_command(cwd: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.current_dir(cwd);
@@ -452,7 +511,12 @@ fn new_git_command(cwd: &Path) -> std::process::Command {
 }
 
 #[tauri::command]
-async fn get_git_commits(repo_path: String, date_str: String) -> Result<GitCommitResult, String> {
+async fn get_git_commits(
+    repo_path: String,
+    date_str: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<GitCommitResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed_path = repo_path.trim();
         if trimmed_path.is_empty() {
@@ -462,10 +526,11 @@ async fn get_git_commits(repo_path: String, date_str: String) -> Result<GitCommi
             });
         }
 
-        let trimmed_date = date_str.trim();
-        if !is_valid_yyyy_mm_dd(trimmed_date) {
-            return Err(format!("日期格式无效（应为 YYYY-MM-DD）: {}", trimmed_date));
-        }
+        let (start, end, is_range) = resolve_git_date_bounds(
+            date_str.as_deref(),
+            start_date.as_deref(),
+            end_date.as_deref(),
+        )?;
 
         let path = Path::new(trimmed_path);
         if !path.exists() || !path.is_dir() {
@@ -502,22 +567,29 @@ async fn get_git_commits(repo_path: String, date_str: String) -> Result<GitCommi
             }
         }
 
-        let since = format!("{} 00:00:00", trimmed_date);
-        let until = format!("{} 23:59:59", trimmed_date);
+        let since = format!("{} 00:00:00", start);
+        let until = format!("{} 23:59:59", end);
+        let pretty = if is_range {
+            "--pretty=format:- [%ad] %s (%h)"
+        } else {
+            "--pretty=format:- %s (%h)"
+        };
 
         // 2. 尝试带 author 过滤获取 git log
         if let Some(author) = &author_arg {
-            let output = new_git_command(path)
-                .args([
-                    "log",
-                    &format!("--since={}", since),
-                    &format!("--until={}", until),
-                    &format!("--author={}", author),
-                    "--pretty=format:- %s (%h)",
-                    "--no-merges",
-                ])
-                .output();
+            let mut args = vec![
+                "log".to_string(),
+                format!("--since={}", since),
+                format!("--until={}", until),
+                format!("--author={}", author),
+                pretty.to_string(),
+                "--no-merges".to_string(),
+            ];
+            if is_range {
+                args.push("--date=short".to_string());
+            }
 
+            let output = new_git_command(path).args(&args).output();
             if let Ok(out) = output {
                 if out.status.success() {
                     let commits = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -531,15 +603,20 @@ async fn get_git_commits(repo_path: String, date_str: String) -> Result<GitCommi
             }
         }
 
-        // 3. 回退机制：若 author 过滤无匹配（或未设 author），不带 --author 检索当天所有提交
+        // 3. 回退机制：若 author 过滤无匹配（或未设 author），不带 --author 检索该时段所有提交
+        let mut fallback_args = vec![
+            "log".to_string(),
+            format!("--since={}", since),
+            format!("--until={}", until),
+            pretty.to_string(),
+            "--no-merges".to_string(),
+        ];
+        if is_range {
+            fallback_args.push("--date=short".to_string());
+        }
+
         let output = new_git_command(path)
-            .args([
-                "log",
-                &format!("--since={}", since),
-                &format!("--until={}", until),
-                "--pretty=format:- %s (%h)",
-                "--no-merges",
-            ])
+            .args(&fallback_args)
             .output()
             .map_err(|e| format!("无法执行 git 命令: {}", e))?;
 
@@ -632,7 +709,6 @@ fn open_url(url: String) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn find_vscode_executable() -> Option<PathBuf> {
-    // 1. Check PATH for Code.exe or bin\code.cmd (and prefer sibling ..\Code.exe to avoid cmd.exe)
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let exe = dir.join("Code.exe");
@@ -650,7 +726,6 @@ fn find_vscode_executable() -> Option<PathBuf> {
             }
         }
     }
-    // 2. Check standard Windows VS Code installation locations
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let user_exe = PathBuf::from(local_app_data)
             .join("Programs")
@@ -682,7 +757,6 @@ fn open_path_in_editor(path: String) -> Result<(), String> {
         return Err(format!("路径不存在: {}", trimmed));
     }
     let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    // Strip Windows extended-length prefix \\?\ if present so VS Code opens cleanly.
     #[cfg(target_os = "windows")]
     let target_str = {
         let s = canonical.to_string_lossy().to_string();
@@ -760,6 +834,7 @@ pub fn run() {
             apply_dock_geometry,
             set_sticky_visible,
             get_sticky_visible,
+            update_tray_tooltip,
             get_git_commits,
             select_folder,
             open_url,
@@ -788,10 +863,6 @@ pub fn run() {
                 update::spawn_startup_check(app.handle().clone(), update_state);
             }
 
-            // Desktop sticky-note window showing free-form notes, docked to the right edge
-            // of the work area. Created eager, then snapped to the REST pose immediately
-            // so it never flashes at the origin. Its frontend (StickyNote.vue) re-derives
-            // the same pose on mount and animates rest→fan→open via apply_dock_geometry.
             const REST_W_PX: u32 = 8;
             let sticky = tauri::WebviewWindowBuilder::new(
                 app,
@@ -823,8 +894,6 @@ pub fn run() {
                 let _ = sticky.set_size(tauri::PhysicalSize::new(w, h));
             }
 
-            // System tray: left click controls the main app; the note dock remains
-            // available from the context menu.
             let menu = Menu::with_items(
                 app,
                 &[
@@ -876,7 +945,7 @@ pub fn run() {
 mod tests {
     use super::{
         atomic_write, is_valid_yyyy_mm_dd, load_json_file, migrate_legacy_sticky_todos,
-        validate_external_http_url,
+        resolve_git_date_bounds, validate_external_http_url,
     };
     use serde_json::json;
 
@@ -943,6 +1012,21 @@ mod tests {
     }
 
     #[test]
+    fn resolves_git_date_bounds_for_single_and_range() {
+        let single = resolve_git_date_bounds(Some("2026-12-30"), None, None).unwrap();
+        assert_eq!(single, ("2026-12-30".into(), "2026-12-30".into(), false));
+
+        let range = resolve_git_date_bounds(None, Some("2026-12-24"), Some("2026-12-30")).unwrap();
+        assert_eq!(range, ("2026-12-24".into(), "2026-12-30".into(), true));
+
+        let same_range = resolve_git_date_bounds(None, Some("2026-12-30"), Some("2026-12-30")).unwrap();
+        assert_eq!(same_range, ("2026-12-30".into(), "2026-12-30".into(), false));
+
+        assert!(resolve_git_date_bounds(None, Some("2026-12-30"), Some("2026-12-24")).is_err());
+        assert!(resolve_git_date_bounds(None, None, None).is_err());
+    }
+
+    #[test]
     fn atomic_write_and_corrupt_backup_work() {
         let dir = std::env::temp_dir().join(format!("todolist-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -954,12 +1038,10 @@ mod tests {
         atomic_write(&path, payload).unwrap();
         assert_eq!(load_json_file(&path, "[]").unwrap(), payload);
 
-        // Overwrite cleanly via atomic_write
         let payload2 = "[{\"id\":\"2\",\"title\":\"更新\"}]";
         atomic_write(&path, payload2).unwrap();
         assert_eq!(load_json_file(&path, "[]").unwrap(), payload2);
 
-        // Corrupt file must NOT return "[]" silently; must return Err and create backup
         std::fs::write(&path, "{broken json").unwrap();
         let err = load_json_file(&path, "[]").unwrap_err();
         assert!(err.contains("已自动备份"));

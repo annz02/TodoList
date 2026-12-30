@@ -5,7 +5,7 @@ import { listen, emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Todo, Note } from './types';
 import { useTheme } from './composables/useTheme';
-import { getCurrentNowISO, isTodayTask, parseLocalDate } from './utils/date';
+import { getCurrentNowISO, getOverdueDays, isTodayTask, parseLocalDate, toLocalDateTimeInput } from './utils/date';
 import { EVENTS, type JumpToTaskPayload, type JumpToNotePayload, type TodosChangedPayload, type NotesChangedPayload } from './events';
 import TitleBar from './components/TitleBar.vue';
 import Sidebar from './components/Sidebar.vue';
@@ -60,6 +60,7 @@ const notes = ref<Note[]>([]);
 const nowRef = ref(new Date());
 const showInlineCreate = ref(false);
 const searchQuery = ref('');
+const taskSortBy = ref<'default' | 'dueDate' | 'startTime'>('default');
 const activeCategory = ref('today');
 const showSettingsModal = ref(false);
 const settingsModalTab = ref<'general' | 'ai' | 'shortcuts'>('general');
@@ -182,6 +183,50 @@ const handleDeleteNote = (id: string) => {
   notes.value = notes.value.filter((n) => n.id !== id);
   if (highlightNoteId.value === id) highlightNoteId.value = null;
   saveNotes();
+};
+
+const handleCreateNoteFromAI = (data: {
+  title: string;
+  content: string;
+  color?: string;
+  pinned?: boolean;
+}) => {
+  const nowIso = new Date().toISOString();
+  const newNote: Note = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: data.title || '无标题便笺',
+    content: data.content || '',
+    color: data.color || undefined,
+    pinned: Boolean(data.pinned),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  notes.value.unshift(newNote);
+  saveNotes();
+  return newNote;
+};
+
+const handleUpdateNoteFromAI = (data: {
+  noteId: string;
+  newTitle?: string;
+  newContent?: string;
+  newColor?: string;
+  pinned?: boolean;
+}) => {
+  const idx = notes.value.findIndex((n) => n.id === data.noteId);
+  if (idx === -1) return null;
+  const target = notes.value[idx];
+  const updated: Note = {
+    ...target,
+    title: data.newTitle !== undefined ? data.newTitle : target.title,
+    content: data.newContent !== undefined ? data.newContent : target.content,
+    color: data.newColor !== undefined ? data.newColor : target.color,
+    pinned: data.pinned !== undefined ? data.pinned : target.pinned,
+    updatedAt: new Date().toISOString(),
+  };
+  notes.value[idx] = updated;
+  saveNotes();
+  return updated;
 };
 
 // A note converted into a todo keeps its own record; `convertedTodoId` links them.
@@ -576,6 +621,19 @@ const filteredTodos = computed(() => {
   return result;
 });
 
+const sortTaskList = (list: Todo[]): Todo[] => {
+  if (taskSortBy.value === 'default') return list;
+  const field = taskSortBy.value;
+  return list.slice().sort((a, b) => {
+    const aVal = a[field] ? toLocalDateTimeInput(a[field]) : '';
+    const bVal = b[field] ? toLocalDateTimeInput(b[field]) : '';
+    if (!aVal && !bVal) return 0;
+    if (!aVal) return 1;
+    if (!bVal) return -1;
+    return aVal.localeCompare(bVal);
+  });
+};
+
 const groupedTodos = computed(() => {
   const list = filteredTodos.value;
   if (list.length === 0) return [];
@@ -595,20 +653,61 @@ const groupedTodos = computed(() => {
   
   groupsMap.forEach((tasks, name) => {
     if (name !== '未分类') {
-      result.push({ name, tasks });
+      result.push({ name, tasks: sortTaskList(tasks) });
     }
   });
 
   if (unclassifiedTasks && unclassifiedTasks.length > 0) {
-    result.push({ name: '未分类', tasks: unclassifiedTasks });
+    result.push({ name: '未分类', tasks: sortTaskList(unclassifiedTasks) });
   }
 
   return result;
 });
 
+const existingCategories = computed(() => {
+  const set = new Set<string>(['工作', '开发', '学习', '生活']);
+  todos.value.forEach((t) => {
+    const cat = (t.category || '').trim();
+    if (cat) set.add(cat);
+  });
+  return Array.from(set);
+});
+
 const todayCount = computed(() => todos.value.filter(t => isTodayTask(t, nowRef.value)).length);
+const todayPendingCount = computed(
+  () => todos.value.filter((t) => isTodayTask(t, nowRef.value) && !t.completed).length,
+);
+const overdueCount = computed(
+  () => todos.value.filter((t) => getOverdueDays(t, nowRef.value) > 0).length,
+);
 const completedCount = computed(() => todos.value.filter(t => t.completed).length);
 const allCount = computed(() => todos.value.length);
+
+// Dynamic system tray tooltip summary (B3)
+let lastTrayTooltip = '';
+const syncTrayTooltip = () => {
+  if (!isTauriRuntime()) return;
+  const pending = todayPendingCount.value;
+  const overdue = overdueCount.value;
+  const tooltip =
+    pending === 0
+      ? 'Todolist · 今日待办已全部完成'
+      : overdue > 0
+        ? `Todolist · 今日待办 ${pending} 项（含 ${overdue} 项逾期）`
+        : `Todolist · 今日待办 ${pending} 项`;
+  if (tooltip === lastTrayTooltip) return;
+  lastTrayTooltip = tooltip;
+  invoke('update_tray_tooltip', { tooltip }).catch(() => {});
+};
+
+watch([todayPendingCount, overdueCount], syncTrayTooltip, { immediate: true });
+
+const handleClearCompletedClick = () => {
+  const cleared = handleClearCompletedTasksFromAI();
+  if (cleared > 0) {
+    showUndoToast(`已清空 ${cleared} 项已完成任务`);
+  }
+};
 
 const currentDate = computed(() => nowRef.value.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }));
 
@@ -910,6 +1009,26 @@ const handleUpdateTaskFromAI = (data: {
             </div>
           </div>
           <div class="header-right" v-if="activeCategory !== 'ai-chat'">
+            <select
+              v-if="['today', 'all', 'completed'].includes(activeCategory)"
+              v-model="taskSortBy"
+              class="sort-select"
+              aria-label="任务排序方式"
+              title="任务排序方式"
+            >
+              <option value="default">默认排序</option>
+              <option value="dueDate">按截止时间</option>
+              <option value="startTime">按开始时间</option>
+            </select>
+            <button
+              v-if="activeCategory === 'completed' && completedCount > 0"
+              type="button"
+              class="clear-completed-btn"
+              title="清空所有已完成任务（可撤销）"
+              @click="handleClearCompletedClick"
+            >
+              清空已完成
+            </button>
             <div class="search-box">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
               <input type="text" :placeholder="activeCategory === 'notes' ? '搜索便笺...' : '搜索任务...'" v-model="searchQuery">
@@ -931,6 +1050,7 @@ const handleUpdateTaskFromAI = (data: {
       :todos="todos"
       :now="nowRef"
       :searchQuery="searchQuery"
+      :existingCategories="existingCategories"
       :selectedTaskId="selectedTaskId"
       :showInlineCreate="showInlineCreate"
       :initialStartTime="initialStartTime"
@@ -946,6 +1066,7 @@ const handleUpdateTaskFromAI = (data: {
     <div v-else-if="activeCategory === 'ai-chat'" class="ai-chat-page">
       <AIChatView
         :todos="todos"
+        :notes="notes"
         :now="nowRef"
         @create-task="handleCreateTaskFromAI"
         @batch-create-tasks="handleBatchCreateTasksFromAI"
@@ -955,6 +1076,9 @@ const handleUpdateTaskFromAI = (data: {
         @clear-completed-tasks="handleClearCompletedTasksFromAI"
         @update-task="handleUpdateTaskFromAI"
         @restore-last-deleted="(cb) => { const res = handleRestoreLastDeletedFromAI(); if (cb) cb(res); }"
+        @create-note="handleCreateNoteFromAI"
+        @update-note="handleUpdateNoteFromAI"
+        @convert-note-to-todo="handleConvertNoteToTodo"
         @open-settings="(tab) => handleOpenSettings(tab || 'ai')"
       />
     </div>
@@ -988,6 +1112,7 @@ const handleUpdateTaskFromAI = (data: {
         <div class="category-task-grid">
           <InlineTaskCard 
             :initialStartTime="initialStartTime"
+            :existingCategories="existingCategories"
             @save="handleInlineSave" 
             @cancel="showInlineCreate = false" 
           />
@@ -1020,6 +1145,7 @@ const handleUpdateTaskFromAI = (data: {
               :data-task-id="task.id"
               :task="task" 
               :now="nowRef"
+              :existingCategories="existingCategories"
               :isSelected="task.id === selectedTaskId"
               @select="selectedTaskId = $event"
               @toggle="toggleComplete" 
@@ -1123,6 +1249,49 @@ const handleUpdateTaskFromAI = (data: {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.sort-select {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.sort-select:hover,
+.sort-select:focus {
+  border-color: var(--primary-color);
+  color: var(--text-main);
+}
+
+:global(.dark) .sort-select {
+  background: #181c24;
+  color: #e2e8f0;
+}
+
+.clear-completed-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.08);
+  color: var(--danger-color, #ef4444);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s ease;
+}
+
+.clear-completed-btn:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: var(--danger-color, #ef4444);
 }
 
 /* AI 助手页顶栏紧凑排版，带有与输入框顶部一致的精致分割横线 */

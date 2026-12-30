@@ -89,6 +89,24 @@ export function isTodayTask(todo: Todo, now: Date): boolean {
   return true;
 }
 
+/**
+ * Returns the number of full calendar days a pending task is overdue (>= 1),
+ * or 0 if completed, undated, or not yet past its due/start date.
+ */
+export function getOverdueDays(todo: Todo, now: Date = new Date()): number {
+  if (todo.completed) return 0;
+  const targetStr = toYYYYMMDD(todo.dueDate) || toYYYYMMDD(todo.startTime);
+  if (!targetStr) return 0;
+  const todayStr = toYYYYMMDD(now);
+  if (targetStr >= todayStr) return 0;
+
+  const targetDate = parseLocalDate(targetStr);
+  const todayDate = parseLocalDate(todayStr);
+  if (!targetDate || !todayDate) return 0;
+  const diffMs = todayDate.getTime() - targetDate.getTime();
+  return Math.max(1, Math.round(diffMs / (24 * 60 * 60 * 1000)));
+}
+
 /** Human friendly timestamp for notes: 今天 14:32 / 昨天 09:10 / 12月3日 14:32 / 2025年12月3日 */
 export function formatNoteTimestamp(dateValue?: string | Date, now: Date = new Date()): string {
   const d = parseLocalDate(dateValue);

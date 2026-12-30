@@ -4,10 +4,15 @@ import type { Todo } from '../types';
 import DateTimePicker from './DateTimePicker.vue';
 import { selectFolder } from '../utils/filePicker';
 import { parsePathDisplay, openInEditor, openRemoteLink, copyToClipboard } from '../utils/pathUtils';
-import { formatLocalTimeHHmm, parseLocalDate, toLocalDateTimeInput } from '../utils/date';
+import { formatLocalTimeHHmm, getOverdueDays, parseLocalDate, toLocalDateTimeInput } from '../utils/date';
 import { getCategoryTheme } from '../utils/categoryColor';
 
-const props = defineProps<{ task: Todo; isSelected?: boolean; now?: Date }>();
+const props = defineProps<{
+  task: Todo;
+  isSelected?: boolean;
+  now?: Date;
+  existingCategories?: string[];
+}>();
 const emit = defineEmits<{
   (e: 'toggle', task: Todo): void;
   (e: 'delete', id: string): void;
@@ -41,6 +46,15 @@ const categoryTagStyle = computed(() => {
 
 const parsedGitInfo = computed(() => {
   return parsePathDisplay(props.task.gitUrl);
+});
+
+const overdueDays = computed(() => getOverdueDays(props.task, props.now ?? new Date()));
+
+const categorySuggestions = computed(() => {
+  const list = props.existingCategories && props.existingCategories.length > 0
+    ? props.existingCategories
+    : ['工作', '开发', '学习', '生活'];
+  return list;
 });
 
 const handleCopyPath = async (pathStr?: string) => {
@@ -232,6 +246,9 @@ const displayDueDate = computed(() => {
           @keyup.esc="cancelEditing"
         />
         <h3 v-else class="card-title" :class="{ completed: task.completed }" :title="task.title">{{ task.title }}</h3>
+        <span v-if="!isEditing && overdueDays > 0" class="overdue-badge" :title="`已逾期 ${overdueDays} 天`">
+          逾期 {{ overdueDays }} 天
+        </span>
       </div>
 
       <div class="header-actions">
@@ -404,6 +421,19 @@ const displayDueDate = computed(() => {
           />
         </div>
 
+        <div v-if="categorySuggestions.length > 0" class="category-chips-row">
+          <button
+            v-for="cat in categorySuggestions"
+            :key="cat"
+            type="button"
+            class="category-suggest-chip"
+            :class="{ active: editCategory.trim() === cat }"
+            @click.stop="editCategory = editCategory.trim() === cat ? '' : cat"
+          >
+            {{ cat }}
+          </button>
+        </div>
+
         <div class="time-row">
           <svg class="calendar-icon git-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="6" y1="3" x2="6" y2="15"></line>
@@ -561,6 +591,51 @@ const displayDueDate = computed(() => {
 .card-title.completed {
   text-decoration: line-through;
   color: var(--text-muted);
+}
+
+.overdue-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  white-space: nowrap;
+}
+
+.category-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 26px;
+  margin-top: -2px;
+}
+
+.category-suggest-chip {
+  appearance: none;
+  border: 1px solid var(--border-color);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.category-suggest-chip:hover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}
+
+.category-suggest-chip.active {
+  background: var(--primary-light);
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+  font-weight: 600;
 }
 
 .card-title-input {
