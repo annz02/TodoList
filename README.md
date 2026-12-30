@@ -5,11 +5,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/annz02/TodoList-Ann/releases"><img src="https://img.shields.io/github/v/release/annz02/TodoList-Ann?style=flat-square&color=3b82f6" alt="Release"></a>
-  <a href="https://github.com/annz02/TodoList-Ann/releases"><img src="https://img.shields.io/github/downloads/annz02/TodoList-Ann/total?style=flat-square&color=10b981" alt="Downloads"></a>
+  <a href="https://github.com/annz02/TodoList/releases"><img src="https://img.shields.io/github/v/release/annz02/TodoList?style=flat-square&color=3b82f6" alt="Release"></a>
+  <a href="https://github.com/annz02/TodoList/releases"><img src="https://img.shields.io/github/downloads/annz02/TodoList/total?style=flat-square&color=10b981" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square" alt="License"></a>
-  <a href="https://github.com/annz02/TodoList-Ann/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-06b6d4?style=flat-square" alt="Platform"></a>
-  <a href="https://github.com/annz02/TodoList-Ann/stargazers"><img src="https://img.shields.io/github/stars/annz02/TodoList-Ann?style=flat-square&color=f59e0b" alt="Stars"></a>
+  <a href="https://github.com/annz02/TodoList/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-06b6d4?style=flat-square" alt="Platform"></a>
+  <a href="https://github.com/annz02/TodoList/stargazers"><img src="https://img.shields.io/github/stars/annz02/TodoList?style=flat-square&color=f59e0b" alt="Stars"></a>
 </p>
 
 TodoList 是一款基于 Vue 3、TypeScript 与 Tauri v2 (Rust) 构建的高性能桌面待办管理、独立悬浮便笺与开发者 AI 工作助理。
@@ -77,7 +77,7 @@ TodoList
 
 ### Windows
 
-前往 [Releases](https://github.com/annz02/TodoList-Ann/releases) 页面下载适合的安装包：
+前往 [Releases](https://github.com/annz02/TodoList/releases) 页面下载适合的安装包：
 
 - **安装引导包**：下载 `TodoList_*_x64-setup.exe`，按向导指引完成安装。
 - **MSI 安装包**：下载 `TodoList_*_x64_en-US.msi`，适用于静默部署与集中管理。
@@ -86,7 +86,7 @@ TodoList
 
 ### macOS
 
-前往 [Releases](https://github.com/annz02/TodoList-Ann/releases) 页面下载适合当前架构的 `.dmg` 镜像：
+前往 [Releases](https://github.com/annz02/TodoList/releases) 页面下载适合当前架构的 `.dmg` 镜像：
 
 - **Apple Silicon (M系列芯片)**：下载 `TodoList_*_aarch64.dmg`。
 - **Intel 芯片**：下载 `TodoList_*_x64.dmg`。

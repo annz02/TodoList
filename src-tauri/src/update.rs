@@ -12,7 +12,7 @@ use tauri_plugin_updater::UpdaterExt;
 // ── Constants ────────────────────────────────────────────────────────────
 
 const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/annz02/TodoList-Ann/releases?per_page=100";
+    "https://api.github.com/repos/annz02/TodoList/releases?per_page=100";
 const GITHUB_RELEASES_ACCEPT: &str = "application/vnd.github+json";
 const GITHUB_RELEASES_USER_AGENT: &str = "todolist-updater";
 const EMPTY_RELEASE_NOTES_TEXT: &str = "No release notes were provided for this version.";
@@ -142,14 +142,225 @@ fn build_aggregated_release_notes(
     Some(notes)
 }
 
+fn normalize_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = tauri::Url::parse(&candidate).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => parsed
+            .host_str()
+            .map(|_| parsed.to_string().trim_end_matches('/').to_string()),
+        _ => None,
+    }
+}
+
+/// Parse Windows `Internet Settings\ProxyServer` string, which may be:
+/// - `"127.0.0.1:7890"` or `"http://127.0.0.1:7890"`
+/// - `"http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892"`
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return normalize_proxy_url(trimmed);
+    }
+
+    let mut https_entry: Option<&str> = None;
+    let mut http_entry: Option<&str> = None;
+    for part in trimmed.split(';') {
+        let part = part.trim();
+        let Some((scheme, addr)) = part.split_once('=') else {
+            continue;
+        };
+        let addr = addr.trim();
+        if addr.is_empty() {
+            continue;
+        }
+        match scheme.trim().to_ascii_lowercase().as_str() {
+            "https" => https_entry = Some(addr),
+            "http" => http_entry = Some(addr),
+            _ => {}
+        }
+    }
+    https_entry
+        .and_then(normalize_proxy_url)
+        .or_else(|| http_entry.and_then(normalize_proxy_url))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
+    let mut https_enable = false;
+    let mut https_host = String::new();
+    let mut https_port = String::new();
+    let mut http_enable = false;
+    let mut http_host = String::new();
+    let mut http_port = String::new();
+
+    for line in output.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "HTTPSEnable" => https_enable = val == "1",
+            "HTTPSProxy" => https_host = val.to_string(),
+            "HTTPSPort" => https_port = val.to_string(),
+            "HTTPEnable" => http_enable = val == "1",
+            "HTTPProxy" => http_host = val.to_string(),
+            "HTTPPort" => http_port = val.to_string(),
+            _ => {}
+        }
+    }
+
+    if https_enable && !https_host.is_empty() && !https_port.is_empty() {
+        return normalize_proxy_url(&format!("{https_host}:{https_port}"));
+    }
+    if http_enable && !http_host.is_empty() && !http_port.is_empty() {
+        return normalize_proxy_url(&format!("{http_host}:{http_port}"));
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_system_proxy() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+        REG_SZ, REG_VALUE_TYPE,
+    };
+
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\0"
+        .encode_utf16()
+        .collect();
+    let mut hkey = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if opened.is_err() {
+        return None;
+    }
+
+    let result = (|| -> Option<String> {
+        let enable_name: Vec<u16> = "ProxyEnable\0".encode_utf16().collect();
+        let mut val_type = REG_VALUE_TYPE::default();
+        let mut enable_val: u32 = 0;
+        let mut enable_len = std::mem::size_of::<u32>() as u32;
+        let q1 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(enable_name.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(&mut enable_val as *mut u32 as *mut u8),
+                Some(&mut enable_len),
+            )
+        };
+        if q1.is_err() || val_type != REG_DWORD || enable_val == 0 {
+            return None;
+        }
+
+        let server_name: Vec<u16> = "ProxyServer\0".encode_utf16().collect();
+        let mut server_type = REG_VALUE_TYPE::default();
+        let mut byte_len: u32 = 0;
+        let q2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(server_name.as_ptr()),
+                None,
+                Some(&mut server_type),
+                None,
+                Some(&mut byte_len),
+            )
+        };
+        if q2.is_err() || server_type != REG_SZ || byte_len == 0 || byte_len > 8192 {
+            return None;
+        }
+
+        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let q3 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(server_name.as_ptr()),
+                None,
+                Some(&mut server_type),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut byte_len),
+            )
+        };
+        if q3.is_err() {
+            return None;
+        }
+        let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let server_str = String::from_utf16_lossy(&buf[..nul_pos]);
+        parse_windows_proxy_server(&server_str)
+    })();
+
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    result
+}
+
+/// Detect active HTTP/HTTPS proxy from environment variables or OS system proxy settings
+/// so `tauri-plugin-updater` and release-notes fetches work without requiring TUN mode.
+fn detect_system_proxy() -> Option<String> {
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(url) = normalize_proxy_url(&val) {
+                return Some(url);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(url) = read_windows_system_proxy() {
+            return Some(url);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("scutil").arg("--proxy").output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(url) = parse_macos_scutil_proxy(&text) {
+                    return Some(url);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 async fn fetch_aggregated_release_notes(
     current_version: &str,
     latest_version: &str,
     latest_body: Option<&str>,
 ) -> Result<Option<String>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let mut client_builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+    if let Some(proxy_str) = detect_system_proxy() {
+        if let Ok(proxy) = reqwest::Proxy::all(&proxy_str) {
+            client_builder = client_builder.proxy(proxy);
+        }
+    }
+    let client = client_builder.build()?;
     let releases = client
         .get(GITHUB_RELEASES_API_URL)
         .header(ACCEPT, GITHUB_RELEASES_ACCEPT)
@@ -203,7 +414,13 @@ async fn check_for_updates_inner(
         },
     );
 
-    let result = app.updater()?.check().await;
+    let mut updater_builder = app.updater_builder();
+    if let Some(proxy_str) = detect_system_proxy() {
+        if let Ok(proxy_url) = tauri::Url::parse(&proxy_str) {
+            updater_builder = updater_builder.proxy(proxy_url);
+        }
+    }
+    let result = updater_builder.build()?.check().await;
 
     match result {
         Ok(Some(update)) => {
@@ -408,7 +625,36 @@ pub(crate) async fn install_update(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_aggregated_release_notes, GithubRelease};
+    use super::{
+        build_aggregated_release_notes, parse_macos_scutil_proxy, parse_windows_proxy_server,
+        GithubRelease,
+    };
+
+    #[test]
+    fn parses_windows_and_macos_system_proxies() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892")
+                .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert!(parse_windows_proxy_server("socks=127.0.0.1:7892").is_none());
+        assert!(parse_windows_proxy_server("").is_none());
+
+        let scutil = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7891\n  HTTPSProxy : 127.0.0.1\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(scutil).as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert!(parse_macos_scutil_proxy("HTTPSEnable : 0\nHTTPEnable : 0\n").is_none());
+    }
 
     #[test]
     fn aggregates_release_notes_between_current_and_latest() {

@@ -383,7 +383,7 @@ onUnmounted(() => {
               </div>
 
               <!-- 数据备份与目录管理 -->
-              <div class="setting-card">
+              <div class="setting-card data-manage-card">
                 <div class="setting-row data-manage-row">
                   <div class="setting-info">
                     <div class="info-text">
@@ -413,7 +413,7 @@ onUnmounted(() => {
                     <div class="info-text">
                       <span class="card-title">版本更新</span>
                       <span class="card-desc">当前版本 v{{ currentVersion }}</span>
-                      <span v-if="checkStatusMsg" class="update-status-msg">{{ checkStatusMsg }}</span>
+                      <span v-if="checkStatusMsg" class="update-status-msg" :class="{ error: !!updateError }">{{ checkStatusMsg }}</span>
                     </div>
                   </div>
                   <div class="action-btns">
@@ -912,14 +912,16 @@ onUnmounted(() => {
 }
 
 .data-manage-row {
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 10px;
 }
 
 .data-action-btns {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -994,22 +996,32 @@ onUnmounted(() => {
   gap: 0;
 }
 
+.general-panel .setting-card.data-manage-card {
+  height: auto;
+  min-height: 64px;
+  padding: 14px 20px;
+}
+
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   width: 100%;
 }
 
 .setting-info {
   display: flex;
   align-items: center;
+  min-width: 0;
+  flex: 1;
 }
 
 .info-text {
   display: flex;
   flex-direction: column;
   justify-content: center;
+  min-width: 0;
 }
 
 .toggle-switch {
@@ -1207,6 +1219,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .update-check-btn {
@@ -1220,8 +1233,14 @@ onUnmounted(() => {
   color: var(--primary-color);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.18s ease;
+}
+
+.update-check-btn svg {
+  flex-shrink: 0;
 }
 
 .update-check-btn:hover:not(:disabled) {
@@ -1240,7 +1259,7 @@ onUnmounted(() => {
 .general-panel .setting-card.update-card.expanded {
   height: auto;
   min-height: 82px;
-  padding: 12px 20px;
+  padding: 14px 20px;
 }
 
 .update-status-msg {
@@ -1248,8 +1267,15 @@ onUnmounted(() => {
   margin-top: 5px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.45;
   color: var(--primary-color);
+  overflow-wrap: anywhere;
+  word-break: break-word;
   animation: fadeIn 0.25s ease-in-out;
+}
+
+.update-status-msg.error {
+  color: var(--danger-color, #ef4444);
 }
 
 /* AI Model Configuration Panel */
