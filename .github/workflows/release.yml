@@ -54,12 +54,38 @@ jobs:
         id: notes
         shell: bash
         run: |
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          if [ -n "$PREV_TAG" ]; then
-            echo "## Commits since $PREV_TAG" > /tmp/release_notes.md
-            git log "$PREV_TAG..HEAD" --pretty=format:'- %s (%h)' >> /tmp/release_notes.md
-          else
-            git log --pretty=format:'- %s (%h)' > /tmp/release_notes.md
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          TAG_VERSION="$TAG_VERSION" node -e '
+            const fs = require("fs");
+            const ver = process.env.TAG_VERSION || "";
+            if (!fs.existsSync("CHANGELOG.md")) process.exit(0);
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const startIdx = lines.findIndex((l) => l.startsWith(`## [${ver}]`));
+            if (startIdx === -1) process.exit(0);
+            let endIdx = lines.length;
+            for (let i = startIdx + 1; i < lines.length; i++) {
+              if (lines[i].startsWith("## [")) {
+                endIdx = i;
+                break;
+              }
+            }
+            const body = lines
+              .slice(startIdx + 1, endIdx)
+              .join("\n")
+              .replace(/^\s*---\s*$/gm, "")
+              .trim();
+            if (body) {
+              fs.writeFileSync("/tmp/release_notes.md", body + "\n", "utf8");
+            }
+          '
+          if [ ! -s /tmp/release_notes.md ]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+            if [ -n "$PREV_TAG" ]; then
+              echo "## Commits since $PREV_TAG" > /tmp/release_notes.md
+              git log "$PREV_TAG..HEAD" --pretty=format:'- %s (%h)' >> /tmp/release_notes.md
+            else
+              git log --pretty=format:'- %s (%h)' > /tmp/release_notes.md
+            fi
           fi
 
       - name: Create draft release

@@ -4,18 +4,26 @@
 
 ## [Unreleased]
 
+---
+
+## [0.1.32] - 2026-12-30
+
 ### ✨ 新特性与体验增强
+- **独立便笺与桌面悬浮栏**：将便笺从待办中彻底拆分至独立 `notes.json`，新增右侧书签式桌面悬浮便笺、折叠唤醒条、自动保存与一键转为待办；主界面删除便笺新增 5 秒撤销 Toast 保护。
 - **AI 打通独立便笺模块**：新增 `query_notes`、`create_note`、`update_note`、`convert_note_to_todo` 工具，支持用自然语言检索、新建、编辑便笺并将便笺直接转为待办。
-- **Git 区间查询与工作周报**：升级 `get_git_commits` 支持单日与自定义日期区间查询，新增 `get_period_summary` 工具与新会话快捷指令胶囊（今日日报 / 本周周报 / 梳理今日待办 / 整理便笺转待办）。
-- **任务列表体验升级**：新增未完成逾期任务的红色「逾期 X 天」徽标、历史分类快捷复用芯片、「已完成」一键清空（支持 5 秒撤销恢复）以及系统托盘悬停动态待办计数。
-- **弹窗与日历打磨**：日历视图接入顶栏实时搜索、切换视图自动隔离搜索词；设置/更新/日志/日历弹窗支持 `Esc` 关闭；更新日志改用净化后的 Markdown 渲染并支持超时重试。
-- **独立便笺与桌面悬浮栏**：将便笺从待办中彻底拆分至独立 `notes.json`，新增右侧书签式桌面悬浮便笺、折叠唤醒条、自动保存与一键转为待办。
+- **Git 区间查询与工作周报**：升级 `get_git_commits` 支持单日与自定义日期区间查询，新增 `get_period_summary` 工具与新会话快捷指令胶囊（今日日报 / 本周周报 / 梳理今日待办 / 整理便笺转待办）；任务代码路径支持直接输入/粘贴远程 Git URL 或选择本地目录。
+- **本地数据备份与恢复**：设置页「通用」新增一键导出 JSON 备份（自动排除 `ai_config.json` 防止泄露 API Key）、导入恢复（覆盖前自动生成 `.pre-import.<ts>.bak` 快照并双窗热重载）与快捷打开本地数据目录。
+- **任务列表与交互打磨**：新增未完成逾期任务的红色「逾期 X 天」徽标、历史分类快捷复用芯片、「已完成」一键清空（支持 5 秒撤销恢复）以及系统托盘悬停动态待办计数；`DateTimePicker` 升级为 `Teleport` 视口自适应定位防裁切并支持 `Esc` 关闭；日历视图接入顶栏实时搜索；更新日志改用净化后的 Markdown 渲染。
+
+### ⚡ 性能与冷启动优化
+- **首屏分包瘦身**：将 `AIChatView`、`CalendarView`、`NotesView`、`SettingsModal`、`UpdateModal`、`ChangelogModal` 改造为 `defineAsyncComponent` 按需懒加载，主入口 JS 缩减 70.4%、CSS 缩减 56.2%。
+- **AI 流式与常驻降频**：移除聊天会话的 `deep watch` 改为显式时机落盘，并为历史消息新增按消息缓存的 Markdown 渲染结果；托盘常驻时钟改为分钟/日期变化时才刷新，显著降低后台空转开销。
 
 ### 🛡️ 安全加固与底层架构
 - **XSS 与命令注入防护**：引入 `DOMPurify` 净化 Markdown 渲染，外置主题防闪烁脚本并移除 CSP `script-src 'unsafe-inline'`；Windows 下外链与编辑器唤起改用 `ShellExecuteW` 与直连 `Code.exe`，彻底消除 `cmd.exe` 命令注入风险。
 - **存储安全与异步化**：Rust 后端全部 JSON 存储命令升级为异步 `spawn_blocking` + 互斥锁 + 原子写盘 + 损坏自动备份，新增 `append_todo` 消除双窗口并发覆盖；AI 配置与聊天记录迁移至 Rust 本地目录。
 - **网络安全加固**：`ai_chat_proxy` 默认启用严格 TLS 校验（内网自签名证书可在设置页显式开启）；`fetch_webpage` 改为本地直连并逐跳校验重定向与 IPv4-mapped/IPv6 链路本地地址防 SSRF。
-- **工程重构与测试**：将 `AIChatView.vue` 拆分为 `src/ai/{tools,helpers,prompt,executor}.ts`，清理未使用的组件、资源与废弃通知插件，新增前端 `node:test` 单元测试套件并扩充 Rust 单测。
+- **工程重构与测试门禁**：将 `AIChatView.vue` 拆分为 `src/ai/{tools,helpers,prompt,executor}.ts`，清理未使用的组件、资源与废弃通知插件；新增前端 `node:test` 单元测试套件、扩充 Rust 单测并在 Release CI 增加测试门禁；启用 `macos-private-api` 修复 macOS 透明悬浮便笺编译。
 
 ### 🐛 核心缺陷修复
 - 修复日历详情弹窗勾选完成状态“双重翻转”失效及当日总览列表不实时刷新问题。

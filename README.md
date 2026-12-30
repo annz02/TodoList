@@ -24,7 +24,7 @@ TodoList 是一款基于 Vue 3、TypeScript 与 Tauri v2 (Rust) 构建的高性�
 | 独立便笺 & 桌面悬浮栏 | 便笺与待办彻底分离存储（`notes.json`）；书签式透明置顶窗口停靠屏幕右侧边缘；展开即编辑并自动保存；支持置顶、配色、一键转为待办及双向跳转 | Tauri 多窗口架构，`geometry.ts` 自动计算 DPI 与工作区下边界防遮挡 |
 | AI Agent 工作台 | 自然语言增删改查待办与便笺（16+ 工具）；一键快捷指令（今日日报/本周周报/今日待办/便笺转待办）；多轮 ReAct 推理；内置免费检索 / 博查 / Tavily 联网检索与本地安全网页提取 | 模块化 `src/ai/*` 调度层，兼容 OpenAI Tool Calling 与 DeepSeek DSML；内置 Rust 代理回退通道 |
 | Git 协同与日报/周报 | 关联本地 Git 目录或 GitHub/GitLab/Gitea 远程链接；支持单日及自定义日期区间（如本周/近 7 天）自动提取作者 Commit；生成结构化工作日报与周报 | Rust 异步执行 `git log`（Windows 无闪窗），一键在 VS Code 或浏览器中打开项目 |
-| 桌面原生集成与安全 | 无边框自定义标题栏、系统托盘（含今日待办与逾期动态提示）、深浅色/跟随系统与 4 套主题色双窗同步、DOMPurify Markdown 净化、严格 CSP 与 SSRF/命令注入防护 | Tauri v2 原生能力 + Win32 `ShellExecuteW` + Rust 本地配置/会话存储 |
+| 桌面原生集成与安全 | 无边框自定义标题栏、系统托盘（含今日待办与逾期动态提示）、深浅色/跟随系统与 4 套主题色双窗同步、一键本地数据导出/导入备份（排除 API Key）、DOMPurify Markdown 净化、严格 CSP 与 SSRF/命令注入防护 | Tauri v2 原生能力 + Win32 `ShellExecuteW` + Rust 本地配置/会话存储与原子备份 |
 | 自动升级 | 应用内检测新版本、跨版本聚合更新日志（Markdown 渲染）、带进度条的流式下载安装与 Minisign 公钥验签 | 基于 `tauri-plugin-updater` 与 GitHub Releases 自动化流水线 |
 
 ## 核心特性解析
@@ -58,7 +58,7 @@ TodoList
 │   ├── Composables (useAIConfig / useChatStream / useConversations / useAIAssistant / useUpdate / useTheme)
 │   └── Utils & Tests (date / markdown / pathUtils / categoryColor + tests/*.test.mjs)
 └── Backend Desktop Shell (Tauri v2 + Rust)
-    ├── Async Atomic Storage (todos / notes / settings / ai_config / conversations)
+    ├── Async Atomic Storage (todos / notes / settings / ai_config / conversations / backup)
     ├── Git Subsystem (Single-day & date-range commit extraction)
     ├── Network & Search (Bing/Bocha/Tavily, SSRF-guarded fetch, TLS-verified AI proxy)
     └── Multi-Window, Dynamic Tray & Minisign Auto-Updater

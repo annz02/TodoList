@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.31"
+version = "0.1.32"
 description = "A Tauri App"
 authors = ["you"]
 license = ""
@@ -22,7 +22,7 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 anyhow = "1.0"
 log = "0.4"
-tauri = { version = "2.11.3", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.11.3", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = { version = "2", features = ["rustls-tls"], default-features = false }
