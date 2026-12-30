@@ -5,7 +5,7 @@ import { listen, emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Todo, Note } from './types';
 import { useTheme } from './composables/useTheme';
-import { getCurrentNowISO, getOverdueDays, isTodayTask, parseLocalDate, toLocalDateTimeInput } from './utils/date';
+import { getCurrentNowISO, getOverdueDays, isTodayTask, parseLocalDate } from './utils/date';
 import { EVENTS, type JumpToTaskPayload, type JumpToNotePayload, type TodosChangedPayload, type NotesChangedPayload } from './events';
 import TitleBar from './components/TitleBar.vue';
 import Sidebar from './components/Sidebar.vue';
@@ -60,7 +60,6 @@ const notes = ref<Note[]>([]);
 const nowRef = ref(new Date());
 const showInlineCreate = ref(false);
 const searchQuery = ref('');
-const taskSortBy = ref<'default' | 'dueDate' | 'startTime'>('default');
 const activeCategory = ref('today');
 const showSettingsModal = ref(false);
 const settingsModalTab = ref<'general' | 'ai' | 'shortcuts'>('general');
@@ -621,19 +620,6 @@ const filteredTodos = computed(() => {
   return result;
 });
 
-const sortTaskList = (list: Todo[]): Todo[] => {
-  if (taskSortBy.value === 'default') return list;
-  const field = taskSortBy.value;
-  return list.slice().sort((a, b) => {
-    const aVal = a[field] ? toLocalDateTimeInput(a[field]) : '';
-    const bVal = b[field] ? toLocalDateTimeInput(b[field]) : '';
-    if (!aVal && !bVal) return 0;
-    if (!aVal) return 1;
-    if (!bVal) return -1;
-    return aVal.localeCompare(bVal);
-  });
-};
-
 const groupedTodos = computed(() => {
   const list = filteredTodos.value;
   if (list.length === 0) return [];
@@ -653,12 +639,12 @@ const groupedTodos = computed(() => {
   
   groupsMap.forEach((tasks, name) => {
     if (name !== '未分类') {
-      result.push({ name, tasks: sortTaskList(tasks) });
+      result.push({ name, tasks });
     }
   });
 
   if (unclassifiedTasks && unclassifiedTasks.length > 0) {
-    result.push({ name: '未分类', tasks: sortTaskList(unclassifiedTasks) });
+    result.push({ name: '未分类', tasks: unclassifiedTasks });
   }
 
   return result;
@@ -1009,17 +995,6 @@ const handleUpdateTaskFromAI = (data: {
             </div>
           </div>
           <div class="header-right" v-if="activeCategory !== 'ai-chat'">
-            <select
-              v-if="['today', 'all', 'completed'].includes(activeCategory)"
-              v-model="taskSortBy"
-              class="sort-select"
-              aria-label="任务排序方式"
-              title="任务排序方式"
-            >
-              <option value="default">默认排序</option>
-              <option value="dueDate">按截止时间</option>
-              <option value="startTime">按开始时间</option>
-            </select>
             <button
               v-if="activeCategory === 'completed' && completedCount > 0"
               type="button"
@@ -1249,30 +1224,6 @@ const handleUpdateTaskFromAI = (data: {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-}
-
-.sort-select {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-main);
-  color: var(--text-secondary);
-  font-size: 0.82rem;
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.2s, color 0.2s;
-}
-
-.sort-select:hover,
-.sort-select:focus {
-  border-color: var(--primary-color);
-  color: var(--text-main);
-}
-
-:global(.dark) .sort-select {
-  background: #181c24;
-  color: #e2e8f0;
 }
 
 .clear-completed-btn {
